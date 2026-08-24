@@ -33,8 +33,9 @@ make verify                    # sanity-check the bundle
 
 ## Data
 
-`make data` downloads the validation bundle (`controls.zip`, ~630 MB) into `data/`
-(gitignored):
+`make data` downloads the validation bundle (`controls.zip`, ~630 MB) into
+`data/validation/` (gitignored). The final-round bundle (Oct 22) will land in
+`data/final/` — each round ships its own gene list and perturbation panel:
 
 | File | Contents |
 |---|---|
@@ -51,7 +52,7 @@ Build one H5AD with all three contexts (`obs`: `target_gene`, `context`; `var`: 
 18,533 genes in order; `X`: sparse raw counts), then:
 
 ```sh
-vcc prep prediction.h5ad -g data/gene_names.csv --perts data/pert_counts.csv -o prediction.vcc
+vcc prep prediction.h5ad -g data/validation/gene_names.csv --perts data/validation/pert_counts.csv -o prediction.vcc
 vcc submit prediction.vcc -m "model-name"
 ```
 

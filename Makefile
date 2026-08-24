@@ -4,13 +4,15 @@ setup: ## Install the environment and the vcc CLI
 	uv sync
 	uv tool install vcc-cli
 
+# Rounds keep separate directories: the final bundle (Oct 22) ships its own
+# gene_names.csv / pert_counts.csv, which would collide in a flat data/.
 data: ## Download and unpack the validation controls bundle (requires `vcc login`)
-	mkdir -p data
-	vcc datasets download controls -d data
-	cd data && unzip -o controls.zip
+	mkdir -p data/validation
+	vcc datasets download controls -d data/validation
+	cd data/validation && unzip -o controls.zip
 
 verify: ## Sanity-check the downloaded bundle
-	uv run scripts/verify_data.py data
+	uv run scripts/verify_data.py data/validation
 
 lint: ## Ruff lint + format check (mirrors CI)
 	uv run ruff check .

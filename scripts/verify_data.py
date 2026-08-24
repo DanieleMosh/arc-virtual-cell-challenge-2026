@@ -1,6 +1,6 @@
-"""Sanity-check the downloaded challenge controls bundle.
+"""Sanity-check a downloaded challenge controls bundle (validation or final round).
 
-Usage: uv run scripts/verify_data.py [data_dir]
+Usage: uv run scripts/verify_data.py [bundle_dir]
 """
 
 import sys
@@ -13,7 +13,7 @@ import pandas as pd
 N_GENES = 18_533
 N_CONTROL_CELLS = 18_400
 N_PERTS = 300
-CONTEXTS = ("A", "B", "C")
+N_CONTEXTS = 3
 
 
 def fail(msg: str) -> None:
@@ -41,7 +41,7 @@ def check_context(path: Path, genes: list[str]) -> None:
 
 
 def main() -> int:
-    data_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("data")
+    data_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("data/validation")
 
     genes = pd.read_csv(data_dir / "gene_names.csv", header=None)[0].tolist()
     print(f"gene_names.csv: {len(genes)} genes" + ("" if len(genes) == N_GENES else " FAIL"))
@@ -54,8 +54,12 @@ def main() -> int:
     if len(perts) != N_PERTS:
         fail.count += 1
 
-    for ctx in CONTEXTS:
-        check_context(data_dir / f"context_{ctx}.h5ad", genes)
+    # Discover contexts (A/B/C in validation, D/E/F in the final round)
+    context_files = sorted(data_dir.glob("context_*.h5ad"))
+    if len(context_files) != N_CONTEXTS:
+        fail(f"found {len(context_files)} context_*.h5ad files, expected {N_CONTEXTS}")
+    for path in context_files:
+        check_context(path, genes)
 
     if fail.count:
         print(f"\n{fail.count} check(s) failed")
