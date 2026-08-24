@@ -1,3 +1,78 @@
 # Arc Virtual Cell Challenge 2026
 
-Bootstrap commit — see the initial scaffold PR.
+Zero-shot prediction of CRISPRi perturbation responses for the
+[Arc Institute Virtual Cell Challenge 2026](https://virtualcellchallenge.org).
+
+## The task
+
+Given only the unperturbed (non-targeting control) expression profiles of an anonymized
+cell context, predict the post-perturbation single-cell expression profiles for 300
+CRISPRi knockdowns. There is no challenge training set — the task is zero-shot across
+cell contexts never seen perturbed.
+
+| | |
+|---|---|
+| Cell contexts | 3 per round (A/B/C validation, D/E/F final) |
+| Perturbations | 300 per context, same set in all three |
+| Cells per perturbation | 400 |
+| Gene axis | 18,533 genes (fixed order from `gene_names.csv`) |
+| Controls provided | 18,400 cells per context (46 NTC guides × 400 cells) |
+| Full submission | 360,000 cells (300 × 400 × 3) |
+
+**Key dates:** validation controls out Aug 20, 2026 · final-round controls Oct 22, 2026 ·
+final entry deadline Nov 5, 2026 (23:59 UTC) · max 2 submissions/day (resets midnight UTC).
+
+## Quickstart
+
+```sh
+make setup                     # uv sync + install the vcc CLI
+vcc login --token-stdin        # token from your Credentials page
+make data                      # download + unpack controls into data/
+make verify                    # sanity-check the bundle
+```
+
+## Data
+
+`make data` downloads the validation bundle (`controls.zip`, ~630 MB) into
+`data/validation/` (gitignored). The final-round bundle (Oct 22) will land in
+`data/final/` — each round ships its own gene list and perturbation panel:
+
+| File | Contents |
+|---|---|
+| `context_{A,B,C}.h5ad` | 18,400 NTC cells × 18,533 genes, raw counts |
+| `gene_names.csv` | the 18,533 gene symbols, in required column order |
+| `pert_counts.csv` | the 300 target genes to predict |
+| `manifest.json` | season, partition, panel id, per-context cell counts |
+
+Control cells are model inputs only — never include them in a prediction.
+
+## Submitting
+
+Build one H5AD with all three contexts (`obs`: `target_gene`, `context`; `var`: the
+18,533 genes in order; `X`: sparse raw counts), then:
+
+```sh
+vcc prep prediction.h5ad -g data/validation/gene_names.csv --perts data/validation/pert_counts.csv -o prediction.vcc
+vcc submit prediction.vcc -m "model-name"
+```
+
+## Repository conventions
+
+- Python 3.12, [uv](https://docs.astral.sh/uv/)-managed; minimal dependencies.
+- All changes land via PRs, squash-merged into `main`.
+- `make lint` (ruff check + format) must pass; CI enforces it on PRs.
+- Model code lives in `src/vcc26/`; one-off tooling in `scripts/`.
+
+## Training data candidates
+
+- [2025 VCC dataset](https://virtualcellchallenge.org) — H1 hESC, same 10x Flex chemistry
+- [Replogle et al. 2022](https://gwps.wi.mit.edu/) — genome-scale Perturb-seq, K562 + RPE1
+- [Nadig et al. 2025](https://doi.org/10.1038/s41588-025-02169-3) — Jurkat + HepG2 essential-gene screens
+- [Jiang et al. 2025](https://doi.org/10.1101/2024.12.12.628200) — Perturb-seq in six cancer lines
+- [Tahoe-100M](https://github.com/ArcInstitute/arc-virtual-cell-atlas) — 100M cells, drug perturbations
+- [scBaseCount](https://github.com/ArcInstitute/arc-virtual-cell-atlas) — 500M+ observational cells
+
+## Links
+
+- [Challenge site](https://virtualcellchallenge.org) · [scoring methodology](https://virtualcellchallenge.org/evaluation)
+- [Arc Virtual Cell Atlas](https://github.com/ArcInstitute/arc-virtual-cell-atlas)
