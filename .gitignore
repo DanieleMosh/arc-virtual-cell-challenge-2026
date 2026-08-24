@@ -1,0 +1,18 @@
+# Environments
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Challenge data and artifacts (downloaded, never committed)
+data/
+*.h5ad
+*.vcc
+*.zip
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
