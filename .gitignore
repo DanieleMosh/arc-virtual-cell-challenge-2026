@@ -6,8 +6,9 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
-# Challenge data and artifacts (downloaded, never committed)
+# Challenge data and artifacts (downloaded or generated, never committed)
 data/
+predictions/
 *.h5ad
 *.vcc
 *.zip

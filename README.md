@@ -46,15 +46,40 @@ make verify                    # sanity-check the bundle
 
 Control cells are model inputs only — never include them in a prediction.
 
-## Submitting
+## Baselines
 
-Build one H5AD with all three contexts (`obs`: `target_gene`, `context`; `var`: the
-18,533 genes in order; `X`: sparse raw counts), then:
+Every prediction here is built the same way: for each context and each target gene,
+sample 400 control cells of that context and apply a perturbation function
+(`src/vcc26/baselines.py` — one function per baseline, the only thing a new model
+needs to provide). `src/vcc26/predict.py` does the sampling and assembly.
+
+| Baseline | What it does | Score |
+|---|---|---|
+| `control` | resampled controls, unperturbed — the scoring floor by construction | ~0 (not submitted) |
 
 ```sh
-vcc prep prediction.h5ad -g data/validation/gene_names.csv --perts data/validation/pert_counts.csv -o prediction.vcc
-vcc submit prediction.vcc -m "model-name"
+make predict BASELINE=control   # -> predictions/control.h5ad
+make prep BASELINE=control      # validate locally + package -> predictions/control.vcc
+make submit BASELINE=control    # upload and wait for the score (2 submissions/day)
 ```
+
+## What a submission looks like
+
+One `.h5ad` covering all three contexts, packaged by `vcc prep` into a `.vcc`:
+
+```
+X    360,000 cells x 18,533 genes — sparse, raw non-negative integer counts
+var  gene symbols, exactly the order of gene_names.csv
+obs  target_gene  context
+     ABCD1        A          <- 400 rows per (target_gene, context)
+     ABCD1        A
+     ...
+     ZNF521       C
+```
+
+No `non-targeting` rows, gene symbols only (`ADNP`, never `ADNP-1`), every perturbation
+in `pert_counts.csv` in every context. `vcc prep` checks all of this locally before any
+upload (`--dry-run` to only validate).
 
 ## Repository conventions
 
