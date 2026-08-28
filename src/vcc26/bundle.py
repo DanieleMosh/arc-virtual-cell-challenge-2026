@@ -19,7 +19,7 @@ class Bundle:
     @classmethod
     def load(cls, root: Path | str) -> "Bundle":
         root = Path(root)
-        genes = pd.read_csv(root / "gene_names.csv", header=None)[0].tolist()
+        genes = pd.read_csv(root / "gene_names.csv").iloc[:, 0].tolist()
         perts_df = pd.read_csv(root / "pert_counts.csv")
         n_cells = perts_df.get("n_cells", pd.Series(DEFAULT_CELLS_PER_PERT, index=perts_df.index))
         perts = dict(zip(perts_df["target_gene"], n_cells.astype(int), strict=True))

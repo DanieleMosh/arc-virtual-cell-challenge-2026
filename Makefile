@@ -14,7 +14,7 @@ setup: ## Install the environment and the vcc CLI
 data: ## Download and unpack the validation controls bundle (requires `vcc login`)
 	mkdir -p $(DATA)
 	vcc datasets download controls -d $(DATA)
-	cd $(DATA) && unzip -o controls.zip
+	cd $(DATA) && unzip -o "*.zip"
 
 verify: ## Sanity-check the downloaded bundle
 	uv run scripts/verify_data.py $(DATA)
