@@ -56,13 +56,18 @@ needs to provide). `src/vcc26/predict.py` does the sampling and assembly.
 | Baseline | What it does | Score |
 |---|---|---|
 | `control` | resampled controls, unperturbed — the scoring floor by construction | ~0 (not submitted) |
-| `knockdown` | `control` + target gene scaled to 20% (the CRISPRi on-target effect) | pending |
+| `knockdown` | `control` + target gene scaled to 20% (the CRISPRi on-target effect) | −0.30 (rank 395, Aug 30) |
 
 ```sh
 make predict BASELINE=control   # -> predictions/control.h5ad
 make prep BASELINE=control      # validate locally + package -> predictions/control.vcc
 make submit BASELINE=control    # upload and wait for the score (2 submissions/day)
 ```
+
+Scores are the mean of six metrics, each reference-scaled per context (0 = context mean,
+1 = real replicate): perturbation discrimination (`pds`), expression accuracy (`mse`),
+DE log-FC accuracy (`nmae`), DE direction fidelity (`fid`), DE direction reach (`reach`),
+DE significance overlap (`jac`). `knockdown` sits at ~0 on five of them and −1.7 on `fid`.
 
 ## What a submission looks like
 
