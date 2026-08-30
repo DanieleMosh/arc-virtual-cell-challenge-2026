@@ -56,6 +56,7 @@ needs to provide). `src/vcc26/predict.py` does the sampling and assembly.
 | Baseline | What it does | Score |
 |---|---|---|
 | `control` | resampled controls, unperturbed — the scoring floor by construction | ~0 (not submitted) |
+| `knockdown` | `control` + target gene scaled to 20% (the CRISPRi on-target effect) | pending |
 
 ```sh
 make predict BASELINE=control   # -> predictions/control.h5ad
