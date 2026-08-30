@@ -1,9 +1,12 @@
-.PHONY: setup data verify predict prep submit lint fmt
+.PHONY: setup data verify predict prep submit state-model lint fmt
 
 ROUND ?= validation
 BASELINE ?= control
 DATA = data/$(ROUND)
 PRED = predictions/$(BASELINE)
+STATE_REPO ?= arcinstitute/st-x-replogle-full
+STATE_RUN ?= k562_0.99
+MODEL_DIR ?= models/$(notdir $(STATE_REPO))/$(STATE_RUN)
 
 setup: ## Install the environment and the vcc CLI
 	uv sync
@@ -27,6 +30,9 @@ prep: ## Validate and package $(PRED).h5ad into $(PRED).vcc
 
 submit: ## Upload $(PRED).vcc to the leaderboard (2 per day)
 	vcc submit $(PRED).vcc -m $(BASELINE) --wait
+
+state-model: ## Download the STATE checkpoint into $(MODEL_DIR)
+	uv run --extra state scripts/download_state.py --repo $(STATE_REPO) --run $(STATE_RUN)
 
 lint: ## Ruff lint + format check (mirrors CI)
 	uv run ruff check .
