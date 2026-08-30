@@ -11,6 +11,13 @@ dependencies = [
     "torch>=2.13.0",
 ]
 
+[project.optional-dependencies]
+state = [
+    "huggingface-hub>=0.34",
+    "arc-state>=0.11.1",
+    "transformers<5",  # 5.x rejects the released STATE checkpoints' backbone config
+]
+
 [dependency-groups]
 dev = [
     "ruff>=0.9",
