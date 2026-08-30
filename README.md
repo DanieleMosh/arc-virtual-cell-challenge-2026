@@ -53,6 +53,13 @@ sample 400 control cells of that context and apply a perturbation function
 (`src/vcc26/baselines.py` — one function per baseline, the only thing a new model
 needs to provide). `src/vcc26/predict.py` does the sampling and assembly.
 
+Sampling lives in one place (`src/vcc26/sampling.py`, torch-free): `SampledSets` draws
+the same cells for every consumer at a given seed. `src/vcc26/data.py` exposes them to
+PyTorch/Lightning models: `ControlsDataModule(data_dir).predict_dataloader()` yields one
+item per (context, target gene) — `x` is a `[400, 18533]` float tensor of sampled control
+counts plus the `context`/`target_gene` labels. There is no train loader: the challenge
+ships no perturbed cells.
+
 | Baseline | What it does | Score |
 |---|---|---|
 | `control` | resampled controls, unperturbed — the scoring floor by construction | ~0 (not submitted) |
