@@ -22,8 +22,13 @@ data: ## Download and unpack the validation controls bundle (requires `vcc login
 verify: ## Sanity-check the downloaded bundle
 	uv run scripts/verify_data.py $(DATA)
 
+ifeq ($(BASELINE),state)
+predict: ## Build $(PRED).h5ad with the STATE model in $(MODEL_DIR)
+	uv run --extra state scripts/predict_state.py --data $(DATA) --model-dir $(MODEL_DIR) -o $(PRED).h5ad
+else
 predict: ## Build $(PRED).h5ad with the chosen BASELINE
 	uv run scripts/predict.py $(BASELINE) --data $(DATA) -o $(PRED).h5ad
+endif
 
 prep: ## Validate and package $(PRED).h5ad into $(PRED).vcc
 	vcc prep $(PRED).h5ad -g $(DATA)/gene_names.csv --perts $(DATA)/pert_counts.csv -o $(PRED).vcc -f
