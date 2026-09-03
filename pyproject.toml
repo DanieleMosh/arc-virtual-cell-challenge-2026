@@ -17,11 +17,24 @@ state = [
     "arc-state>=0.11.1",
     "transformers<5",  # 5.x rejects the released STATE checkpoints' backbone config
 ]
+train = [
+    "matplotlib>=3.9",
+    "mlflow-skinny>=3.0",
+]
 
 [dependency-groups]
 dev = [
     "ruff>=0.9",
 ]
+
+# Linux gets a CUDA 12.6 torch build (PyPI's default is CUDA 13, which needs a >= 580 driver).
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu126", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
 
 [build-system]
 requires = ["hatchling"]
