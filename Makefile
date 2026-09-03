@@ -3,12 +3,13 @@
 ROUND ?= validation
 BASELINE ?= control
 DATA = data/$(ROUND)
-PRED = predictions/$(BASELINE)
+PRED ?= predictions/$(BASELINE)
 STATE_REPO ?= arcinstitute/st-x-replogle-full
 STATE_RUN ?= k562_0.99
 MODEL_DIR ?= models/$(notdir $(STATE_REPO))/$(STATE_RUN)
 SPACE ?= counts   # expression space of the model in MODEL_DIR: counts | log1p
 TARGET_SUM ?= 1300  # counts per cell fed to the model; 0 keeps each cell's depth
+MODE ?= direct  # direct: model output as-is | delta: control + model(target) - model(control)
 
 # Training (Arc's support set: H1 2025 challenge data + Replogle K562/RPE1/Jurkat/HepG2)
 SUPPORT_SET ?= data/support_set
@@ -37,7 +38,7 @@ verify: ## Sanity-check the downloaded bundle
 ifeq ($(BASELINE),state)
 predict: ## Build $(PRED).h5ad with the STATE model in $(MODEL_DIR)
 	uv run --extra state scripts/predict_state.py --data $(DATA) --model-dir $(MODEL_DIR) \
-		--space $(SPACE) --target-sum $(TARGET_SUM) -o $(PRED).h5ad
+		--space $(SPACE) --target-sum $(TARGET_SUM) --mode $(MODE) -o $(PRED).h5ad
 else
 predict: ## Build $(PRED).h5ad with the chosen BASELINE
 	uv run scripts/predict.py $(BASELINE) --data $(DATA) -o $(PRED).h5ad

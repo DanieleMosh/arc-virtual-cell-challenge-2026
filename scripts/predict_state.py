@@ -1,11 +1,17 @@
 """Build a prediction .h5ad with a STATE transition model.
 
 Usage: uv run --extra state scripts/predict_state.py [--data DIR] [--model-dir DIR] [-o OUT.h5ad]
-           [--space counts|log1p]
+           [--space counts|log1p] [--mode direct|delta]
 
 `--space` is the expression space the model was trained in: raw counts (the released
 checkpoints) or log1p of counts, both at `--target-sum` counts per cell (0 = each cell's
 own depth, as in the 2025 H1 training data).
+
+`--mode direct` emits the model's output as the perturbed profile. `--mode delta` keeps
+the control cell and adds only what the model attributes to the perturbation,
+`x + model(x, target) - model(x, control)`, in model space: the reconstruction offset a
+zero-shot model carries on an unseen context (thousands of shifted genes, near-identical
+profiles across targets) cancels out, leaving the fold change on top of the real cell.
 """
 
 import argparse
@@ -19,6 +25,7 @@ from vcc26.bundle import Bundle
 from vcc26.predict import assemble
 from vcc26.sampling import SampledSets
 from vcc26.state import (
+    CONTROL,
     StateModel,
     gene_columns,
     library_size,
@@ -38,6 +45,7 @@ def predict_context(
     cols: np.ndarray,
     target_sum: float,
     space: str = "counts",
+    mode: str = "direct",
 ) -> ad.AnnData:
     controls = sets.controls[context]
     present = cols >= 0
@@ -46,9 +54,13 @@ def predict_context(
     for task, rows in sets.items(context):
         cells = controls[rows]
         x = to_model_space(cells, cols, target_sum)
-        predicted = model.predict(np.log1p(x) if log else x, task.target_gene)
+        inp = np.log1p(x) if log else x
+        predicted = model.predict(inp, task.target_gene)
+        if mode == "delta":
+            predicted = inp + predicted - model.predict(inp, CONTROL)
         if log:
             predicted = np.expm1(predicted)
+        predicted = predicted.clip(0)
         block = to_counts(predicted[:, present], library_size(cells, cols))
         blocks.append(merge_counts(cells, block, cols[present]))
         labels.extend([task.target_gene] * task.n_cells)
@@ -64,6 +76,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--target-sum", type=float, default=TARGET_SUM)
     parser.add_argument("--space", choices=["counts", "log1p"], default="counts")
+    parser.add_argument("--mode", choices=["direct", "delta"], default="direct")
     args = parser.parse_args()
 
     bundle = Bundle.load(args.data)
@@ -73,7 +86,7 @@ def main() -> None:
     cols = gene_columns(model.genes, bundle.genes)
     pred = ad.concat(
         [
-            predict_context(c, sets, model, cols, args.target_sum, args.space)
+            predict_context(c, sets, model, cols, args.target_sum, args.space, args.mode)
             for c in bundle.contexts
         ]
     )
