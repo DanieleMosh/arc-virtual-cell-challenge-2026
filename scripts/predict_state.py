@@ -1,6 +1,10 @@
 """Build a prediction .h5ad with a STATE transition model.
 
 Usage: uv run --extra state scripts/predict_state.py [--data DIR] [--model-dir DIR] [-o OUT.h5ad]
+           [--space counts|log1p]
+
+`--space` is the expression space the model was trained in: raw counts (the released
+checkpoints) or log1p of counts, both at `--target-sum` counts per cell.
 """
 
 import argparse
@@ -27,14 +31,23 @@ TARGET_SUM = 1300.0
 
 
 def predict_context(
-    context: str, sets: SampledSets, model: StateModel, cols: np.ndarray, target_sum: float
+    context: str,
+    sets: SampledSets,
+    model: StateModel,
+    cols: np.ndarray,
+    target_sum: float,
+    space: str = "counts",
 ) -> ad.AnnData:
     controls = sets.controls[context]
     present = cols >= 0
+    log = space == "log1p"
     blocks, labels = [], []
     for task, rows in sets.items(context):
         cells = controls[rows]
-        predicted = model.predict(to_model_space(cells, cols, target_sum), task.target_gene)
+        x = to_model_space(cells, cols, target_sum)
+        predicted = model.predict(np.log1p(x) if log else x, task.target_gene)
+        if log:
+            predicted = np.expm1(predicted)
         block = to_counts(predicted[:, present], library_size(cells, cols))
         blocks.append(merge_counts(cells, block, cols[present]))
         labels.extend([task.target_gene] * task.n_cells)
@@ -49,14 +62,19 @@ def main() -> None:
     parser.add_argument("-o", "--output", type=Path, default=Path("predictions/state.h5ad"))
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--target-sum", type=float, default=TARGET_SUM)
+    parser.add_argument("--space", choices=["counts", "log1p"], default="counts")
     args = parser.parse_args()
 
     bundle = Bundle.load(args.data)
     sets = SampledSets(bundle, seed=args.seed)
     model = StateModel.load(args.model_dir)
+    print(f"{args.model_dir}: {len(model.genes)} genes, {model.device}")
     cols = gene_columns(model.genes, bundle.genes)
     pred = ad.concat(
-        [predict_context(c, sets, model, cols, args.target_sum) for c in bundle.contexts]
+        [
+            predict_context(c, sets, model, cols, args.target_sum, args.space)
+            for c in bundle.contexts
+        ]
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     pred.write_h5ad(args.output)

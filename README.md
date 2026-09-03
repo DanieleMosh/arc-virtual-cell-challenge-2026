@@ -91,6 +91,28 @@ all 300 targets, so out of the box this predicts the model's unperturbed profile
 for an unseen 10x Flex context is close to its K562 training profile. The pipeline is
 the point: a self-trained run directory drops into `MODEL_DIR`.
 
+### Training
+
+The released checkpoints cannot represent the challenge targets (one-hot perturbation
+vocabulary). Arc's challenge recipe trains `state_sm` with **ESM-2 perturbation features**
+on the [support set](https://storage.googleapis.com/vcc_data_prod/datasets/state/competition_support_set.zip)
+(2025 H1 challenge data + Replogle K562/RPE1/Jurkat/HepG2; HepG2 is held out as the
+zero-shot validation cell type, `configs/support_set.toml`). It needs a CUDA GPU and ~40 GB
+of disk; `uv sync --extra state --extra train`.
+
+```sh
+make support-set SUPPORT_SET=data/support_set     # 8.7 GB download, ~29 GB unpacked
+export MLFLOW_TRACKING_URI=http://127.0.0.1:5002  # optional: Lightning MLflow logging
+make train RUN_NAME=state-sm--esm2-40k--s42       # -> models/runs/<RUN_NAME>/ (~hours on one GPU)
+make plot RUN_NAME=...                            # -> docs/training/<RUN_NAME>.png
+make predict BASELINE=state MODEL_DIR=models/runs/<RUN_NAME> SPACE=<counts|log1p>
+```
+
+`scripts/train_state.py` wraps `state tx train` with the recipe's overrides (extra Hydra
+overrides pass through, e.g. `TRAIN_ARGS="data.kwargs.num_workers=4"`); the run directory
+has the same layout as a released checkpoint, so it drops into `MODEL_DIR`. `SPACE` must
+match the expression space of the training `.X` (raw counts or log1p).
+
 ## What a submission looks like
 
 One `.h5ad` covering all three contexts, packaged by `vcc prep` into a `.vcc`:

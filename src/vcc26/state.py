@@ -19,18 +19,24 @@ class StateModel:
     pert_map: dict[str, torch.Tensor] = field(repr=False)
 
     @classmethod
-    def load(cls, model_dir: Path | str) -> "StateModel":
+    def load(cls, model_dir: Path | str, device: str | None = None) -> "StateModel":
+        """Load a run directory (layout of `state tx train`); default device: CUDA if available."""
         from state.tx.models.state_transition import StateTransitionPerturbationModel
 
+        device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         model_dir = Path(model_dir)
         with open(model_dir / "var_dims.pkl", "rb") as f:
             genes = [str(g) for g in pickle.load(f)["gene_names"]]
         net = StateTransitionPerturbationModel.load_from_checkpoint(
-            model_dir / "checkpoints" / "final.ckpt", map_location="cpu"
+            model_dir / "checkpoints" / "final.ckpt", map_location=device
         )
-        net.eval()
+        net.to(device).eval()
         pert_map = torch.load(model_dir / "pert_onehot_map.pt", weights_only=False)
         return cls(model_dir, genes, net, pert_map)
+
+    @property
+    def device(self) -> torch.device:
+        return next(self.net.parameters()).device
 
     def predict(self, x: np.ndarray, target_gene: str) -> np.ndarray:
         """Predict expression for cells `x` (model space), all under one perturbation.
@@ -39,17 +45,18 @@ class StateModel:
         as `state tx infer`). The batch index is fixed to 0: the challenge contexts are
         not in the model's batch vocabulary (Replogle gem groups).
         """
-        vec = self.pert_map.get(target_gene, self.pert_map[CONTROL]).float()
+        device = self.device
+        vec = self.pert_map.get(target_gene, self.pert_map[CONTROL]).float().to(device)
         window = int(self.net.cell_sentence_len)
         out = []
         with torch.no_grad():
             for start in range(0, len(x), window):
-                chunk = torch.from_numpy(x[start : start + window])
+                chunk = torch.from_numpy(x[start : start + window]).to(device)
                 batch = {
                     "ctrl_cell_emb": chunk,
                     "pert_emb": vec.repeat(len(chunk), 1),
                     "pert_name": [target_gene] * len(chunk),
-                    "batch": torch.zeros(len(chunk), dtype=torch.long),
+                    "batch": torch.zeros(len(chunk), dtype=torch.long, device=device),
                 }
                 step = self.net.predict_step(batch, batch_idx=0, padded=False)
                 out.append(step["preds"].cpu().numpy())
