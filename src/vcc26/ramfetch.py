@@ -12,7 +12,8 @@ import torch
 from cell_load.data_modules import PerturbationDataModule
 from cell_load.dataset import PerturbationDataset
 
-Matrix = np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]  # dense, or csr (data, indices, indptr)
+# dense [cells, genes], or csr (data, indices, indptr)
+Matrix = np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]
 
 _loaded: dict[str, Matrix] = {}
 
