@@ -64,6 +64,7 @@ ships no perturbed cells.
 |---|---|---|
 | `control` | resampled controls, unperturbed — the scoring floor by construction | ~0 (not submitted) |
 | `knockdown` | `control` + target gene scaled to 20% (the CRISPRi on-target effect) | pending |
+| `state` | Arc's released STATE checkpoint applied to the same sampled cells (`make predict BASELINE=state`); the model's genes are overwritten with its output, the rest keep control counts | pending |
 
 ```sh
 make predict BASELINE=control   # -> predictions/control.h5ad
@@ -79,6 +80,16 @@ pass `--extra state` themselves). `make state-model` downloads Arc's released tr
 (run `k562_0.99`, ~650 MB) into `models/` (gitignored); `MODEL_DIR` selects the run, so a
 self-trained run directory drops in the same way. The weights are under Arc's
 non-commercial State Model license — fine for personal participation; outputs are unrestricted.
+
+`make predict BASELINE=state` runs the model directly (`src/vcc26/state.py`) on the exact
+control cells `SampledSets` draws for every baseline: cells are rescaled to the model's
+raw-count training depth, forward-passed in windows of `cell_set_len`, rescaled back to
+each cell's library size, and merged over the model's genes. Targets outside the model's
+perturbation vocabulary fall back to its control one-hot, and the batch index is fixed
+to 0 (the contexts are not Replogle gem groups) — for the released checkpoints that is
+all 300 targets, so out of the box this predicts the model's unperturbed profile, which
+for an unseen 10x Flex context is close to its K562 training profile. The pipeline is
+the point: a self-trained run directory drops into `MODEL_DIR`.
 
 ## What a submission looks like
 
