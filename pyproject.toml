@@ -17,6 +17,10 @@ state = [
     "arc-state>=0.11.1",
     "transformers<5",  # 5.x rejects the released STATE checkpoints' backbone config
 ]
+train = [
+    "matplotlib>=3.9",
+    "mlflow-skinny>=3.0",
+]
 
 [dependency-groups]
 dev = [
