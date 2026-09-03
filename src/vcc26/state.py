@@ -79,11 +79,13 @@ def to_model_space(counts: sp.csr_matrix, cols: np.ndarray, target_sum: float) -
 
     The released checkpoints work in raw-count space at their training depth (see the
     eval AnnData shipped with them), so this is a linear rescale, not a log transform.
+    `target_sum=0` keeps each cell's own depth.
     """
     present = cols >= 0
     library = np.maximum(library_size(counts, cols), 1.0)
+    scale = target_sum / library if target_sum else np.ones_like(library)
     x = np.zeros((counts.shape[0], len(cols)), dtype=np.float32)
-    x[:, present] = counts[:, cols[present]].multiply(target_sum / library[:, None]).toarray()
+    x[:, present] = counts[:, cols[present]].multiply(scale[:, None]).toarray()
     return x
 
 

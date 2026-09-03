@@ -4,7 +4,8 @@ Usage: uv run --extra state scripts/predict_state.py [--data DIR] [--model-dir D
            [--space counts|log1p]
 
 `--space` is the expression space the model was trained in: raw counts (the released
-checkpoints) or log1p of counts, both at `--target-sum` counts per cell.
+checkpoints) or log1p of counts, both at `--target-sum` counts per cell (0 = each cell's
+own depth, as in the 2025 H1 training data).
 """
 
 import argparse

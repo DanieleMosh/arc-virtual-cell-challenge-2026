@@ -21,6 +21,7 @@ def recipe(support_set: Path, toml: Path, output_dir: Path, name: str, max_steps
         f"data.kwargs.toml_config_path={toml}",
         "data.kwargs.pert_col=target_gene",
         "data.kwargs.control_pert=non-targeting",
+        "data.kwargs.batch_col=batch_var",  # the only batch column all six files share
         f"data.kwargs.perturbation_features_file={support_set / 'ESM2_pert_features.pt'}",
         "model=state_sm",
         f"training.max_steps={max_steps}",
