@@ -9,6 +9,7 @@ __pycache__/
 # Challenge data and artifacts (downloaded or generated, never committed)
 data/
 predictions/
+models/
 *.h5ad
 *.vcc
 *.zip

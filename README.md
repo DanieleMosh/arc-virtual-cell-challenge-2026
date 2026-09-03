@@ -71,6 +71,15 @@ make prep BASELINE=control      # validate locally + package -> predictions/cont
 make submit BASELINE=control    # upload and wait for the score (2 submissions/day)
 ```
 
+## STATE
+
+STATE's dependencies are an optional extra: `uv sync --extra state` (the `make` targets below
+pass `--extra state` themselves). `make state-model` downloads Arc's released transition model
+[`arcinstitute/st-x-replogle-full`](https://huggingface.co/arcinstitute/st-x-replogle-full)
+(run `k562_0.99`, ~650 MB) into `models/` (gitignored); `MODEL_DIR` selects the run, so a
+self-trained run directory drops in the same way. The weights are under Arc's
+non-commercial State Model license — fine for personal participation; outputs are unrestricted.
+
 ## What a submission looks like
 
 One `.h5ad` covering all three contexts, packaged by `vcc prep` into a `.vcc`:
