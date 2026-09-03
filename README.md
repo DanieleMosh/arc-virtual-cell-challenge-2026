@@ -110,8 +110,10 @@ make predict BASELINE=state MODEL_DIR=models/runs/<RUN_NAME> SPACE=<counts|log1p
 
 `scripts/train_state.py` wraps `state tx train` with the recipe's overrides (extra Hydra
 overrides pass through, e.g. `TRAIN_ARGS="data.kwargs.num_workers=4"`); the run directory
-has the same layout as a released checkpoint, so it drops into `MODEL_DIR`. `SPACE` must
-match the expression space of the training `.X` (raw counts or log1p).
+has the same layout as a released checkpoint, so it drops into `MODEL_DIR`. The support
+set is log1p-transformed (`SPACE=log1p`; the H1 file at its own depth, `TARGET_SUM=0`),
+and `make support-set` adds the `uns/log1p` marker the Replogle files lack, which
+cell-load requires to be consistent across files.
 
 ## What a submission looks like
 

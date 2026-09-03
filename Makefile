@@ -7,12 +7,14 @@ PRED = predictions/$(BASELINE)
 STATE_REPO ?= arcinstitute/st-x-replogle-full
 STATE_RUN ?= k562_0.99
 MODEL_DIR ?= models/$(notdir $(STATE_REPO))/$(STATE_RUN)
-SPACE ?= counts
+SPACE ?= counts   # expression space of the model in MODEL_DIR: counts | log1p
+TARGET_SUM ?= 1300  # counts per cell fed to the model; 0 keeps each cell's depth
 
 # Training (Arc's support set: H1 2025 challenge data + Replogle K562/RPE1/Jurkat/HepG2)
 SUPPORT_SET ?= data/support_set
 SUPPORT_SET_URL = https://storage.googleapis.com/vcc_data_prod/datasets/state/competition_support_set.zip
-SUPPORT_SET_FILES = competition_train.h5 k562_gwps.h5 k562.h5 rpe1.h5 jurkat.h5 hepg2.h5 \
+REPLOGLE_FILES = k562_gwps.h5 k562.h5 rpe1.h5 jurkat.h5 hepg2.h5
+SUPPORT_SET_FILES = competition_train.h5 $(REPLOGLE_FILES) \
                     ESM2_pert_features.pt starter.toml gene_names.csv
 RUN_DIR ?= models/runs
 RUN_NAME ?= state-sm--esm2-40k--s42
@@ -35,7 +37,7 @@ verify: ## Sanity-check the downloaded bundle
 ifeq ($(BASELINE),state)
 predict: ## Build $(PRED).h5ad with the STATE model in $(MODEL_DIR)
 	uv run --extra state scripts/predict_state.py --data $(DATA) --model-dir $(MODEL_DIR) \
-		--space $(SPACE) -o $(PRED).h5ad
+		--space $(SPACE) --target-sum $(TARGET_SUM) -o $(PRED).h5ad
 else
 predict: ## Build $(PRED).h5ad with the chosen BASELINE
 	uv run scripts/predict.py $(BASELINE) --data $(DATA) -o $(PRED).h5ad
@@ -56,6 +58,7 @@ support-set: ## Download and unpack Arc's training support set into $(SUPPORT_SE
 	cd $(SUPPORT_SET) && curl -sSL -C - -o competition_support_set.zip $(SUPPORT_SET_URL)
 	cd $(SUPPORT_SET) && unzip -o -j competition_support_set.zip \
 		$(addprefix competition_support_set/,$(SUPPORT_SET_FILES))
+	uv run scripts/mark_log1p.py $(addprefix $(SUPPORT_SET)/,$(REPLOGLE_FILES))
 
 train: ## Train STATE (state_sm + ESM-2 features) into $(RUN_DIR)/$(RUN_NAME); tracks to $$MLFLOW_TRACKING_URI
 	uv run --extra state --extra train scripts/train_state.py --support-set $(SUPPORT_SET) \
