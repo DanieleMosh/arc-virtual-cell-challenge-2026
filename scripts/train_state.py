@@ -62,17 +62,24 @@ def main() -> None:
     parser.add_argument("--name", default="state-sm--esm2-40k--s42")
     parser.add_argument("--max-steps", type=int, default=40_000)
     parser.add_argument("--experiment", default=EXPERIMENT)
+    parser.add_argument(
+        "--no-ram", action="store_true", help="fetch cells from h5 (cell-load default), not RAM"
+    )
     parser.add_argument("overrides", nargs="*", help="extra Hydra overrides")
     args = parser.parse_args()
 
     from state.__main__ import load_hydra_config
     from state._cli import run_tx_train
 
+    from vcc26 import ramfetch
+
     support_set, output_dir = args.support_set.resolve(), args.output_dir.resolve()
     toml = resolve_toml(support_set, output_dir / args.name)
     overrides = recipe(support_set, toml, output_dir, args.name, args.max_steps) + args.overrides
     if uri := os.environ.get("MLFLOW_TRACKING_URI"):
         track_in_mlflow(args.experiment, args.name, uri)
+    if not args.no_ram:
+        ramfetch.install()
     run_tx_train(load_hydra_config("tx", overrides))
 
 
