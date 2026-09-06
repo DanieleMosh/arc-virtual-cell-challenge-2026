@@ -32,23 +32,18 @@ def state_blocks(
     present = cols >= 0
     for context in sets.bundle.contexts:
         controls = sets.controls[context]
-        skipped = []
+        missing = []
         for task, rows in sets.items(context):
             cells = controls[rows]
-            if model.knows(task.target_gene):
-                predicted = model.predict(to_model_space(cells, cols, target_sum), task.target_gene)
-                block = to_counts(predicted[:, present], library_size(cells, cols))
-                yield task, merge_counts(cells, block, cols[present])
-            else:
-                # Outside the model's vocabulary the model can only return its unperturbed
-                # profile, and writing that over real control counts scores below the
-                # control floor. Leave the cells alone instead.
-                yield task, cells
-                skipped.append(task.target_gene)
-        if skipped:
+            if not model.knows(task.target_gene):
+                missing.append(task.target_gene)
+            predicted = model.predict(to_model_space(cells, cols, target_sum), task.target_gene)
+            block = to_counts(predicted[:, present], library_size(cells, cols))
+            yield task, merge_counts(cells, block, cols[present])
+        if missing:
             print(
-                f"context {context}: {len(skipped)}/{len(sets.bundle.perts)} targets outside "
-                f"the model's vocabulary, left as controls"
+                f"context {context}: {len(missing)}/{len(sets.bundle.perts)} targets outside "
+                f"the model's vocabulary, predicted from the control one-hot"
             )
 
 
