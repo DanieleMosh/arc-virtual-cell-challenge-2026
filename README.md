@@ -106,11 +106,14 @@ each cell's library size, and merged over the model's genes. The batch index is 
 Targets the model's perturbation vocabulary does not cover keep their control counts
 unchanged, and the run reports how many. The released checkpoints cover none of the 300
 challenge targets — their vocabulary is one-hot over Replogle genes — so out of the box
-this reduces to the `control` baseline. It used to substitute the model's control one-hot
-instead (what `state tx infer` does), which wrote an unperturbed K562-shaped profile over
-real control counts — a chimera of two cell states, and one that can score below the
-control floor. The pipeline is the point: a self-trained run directory, with a
-perturbation representation that generalizes to unseen targets, drops into `MODEL_DIR`.
+this reduces to the `control` baseline. `StateModel.predict` still falls back to the
+control one-hot there (what `state tx infer` does, and what a delta-mode caller wants,
+since it subtracts that same prediction); what changed is that `predict_state.py` no
+longer writes the result over real control counts. Doing so left an unperturbed
+K562-shaped profile on the model's genes and the real cell on the other ~14k — a chimera
+of two cell states, and one that can score below the control floor. The pipeline is the
+point: a self-trained run directory, with a perturbation representation that generalizes
+to unseen targets, drops into `MODEL_DIR`.
 
 ## What a submission looks like
 
