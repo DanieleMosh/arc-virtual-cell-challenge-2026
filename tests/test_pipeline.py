@@ -14,7 +14,7 @@ import scipy.sparse as sp
 
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL
 from vcc26.bundle import Bundle
-from vcc26.predict import build_prediction
+from vcc26.predict import blocks, write_prediction
 from vcc26.sampling import SampledSets
 from vcc26.state import gene_columns, merge_counts
 
@@ -47,6 +47,17 @@ def make_bundle(root: Path) -> Bundle:
     return Bundle.load(root)
 
 
+def predict(bundle: Bundle, baseline: str, tmp: Path) -> ad.AnnData:
+    """Run a baseline through the real path — streamed to an .h5ad and read back."""
+    path = tmp / f"{baseline}.h5ad"
+    stream = blocks(bundle, BASELINES[baseline], seed=SEED)
+    n_cells, nnz = write_prediction(path, bundle.genes, stream)
+    pred = ad.read_h5ad(path)
+    assert (n_cells, nnz) == (pred.n_obs, pred.X.nnz), "reported cells/nnz do not match the file"
+    assert pred.obs.index.is_unique, "obs index has duplicates"
+    return pred
+
+
 def blocks_of(pred: ad.AnnData, sets: SampledSets):
     """Walk the prediction alongside the control cells each block was built from."""
     row = 0
@@ -57,10 +68,10 @@ def blocks_of(pred: ad.AnnData, sets: SampledSets):
     assert row == pred.n_obs, f"{pred.n_obs} rows, expected {row}"
 
 
-def check_control_is_identity(bundle: Bundle) -> None:
+def check_control_is_identity(bundle: Bundle, tmp: Path) -> None:
     """The control baseline must hand back the sampled cells untouched — it is the floor."""
     sets = SampledSets(bundle, seed=SEED)
-    pred = build_prediction(bundle, BASELINES["control"], seed=SEED)
+    pred = predict(bundle, "control", tmp)
 
     assert list(pred.var_names) == bundle.genes, "gene axis reordered"
     for task, block, controls in blocks_of(pred, sets):
@@ -70,10 +81,10 @@ def check_control_is_identity(bundle: Bundle) -> None:
         assert (block.obs["context"] == task.context).all(), f"obs context at {where}"
 
 
-def check_knockdown_touches_only_the_target(bundle: Bundle) -> None:
+def check_knockdown_touches_only_the_target(bundle: Bundle, tmp: Path) -> None:
     """Knockdown must change the target gene's column and nothing else."""
     sets = SampledSets(bundle, seed=SEED)
-    pred = build_prediction(bundle, BASELINES["knockdown"], seed=SEED)
+    pred = predict(bundle, "knockdown", tmp)
     gene_index = {g: i for i, g in enumerate(bundle.genes)}
 
     for task, block, controls in blocks_of(pred, sets):
@@ -89,7 +100,7 @@ def check_knockdown_touches_only_the_target(bundle: Bundle) -> None:
             assert np.array_equal(block.X[:, [target]].toarray(), expected), f"residual at {where}"
 
 
-def check_merge_counts_places_columns(bundle: Bundle) -> None:
+def check_merge_counts_places_columns(bundle: Bundle, tmp: Path) -> None:
     """Merging a control's own counts back over its own columns must reproduce it."""
     controls = sp.csr_matrix(bundle.load_controls(bundle.contexts[0]).X)[:8]
     model_genes = [GENES[4], GENES[0], GENES[2], "NOT_ON_THE_AXIS"]  # permuted, one missing
@@ -110,9 +121,10 @@ CHECKS = (
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
-        bundle = make_bundle(Path(tmp))
+        root = Path(tmp)
+        bundle = make_bundle(root)
         for check in CHECKS:
-            check(bundle)
+            check(bundle, root)
             print(f"  ok: {check.__name__}")
     print(f"\n{len(CHECKS)} checks passed")
     return 0

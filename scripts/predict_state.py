@@ -4,14 +4,13 @@ Usage: uv run --extra state scripts/predict_state.py [--data DIR] [--model-dir D
 """
 
 import argparse
+from collections.abc import Iterator
 from pathlib import Path
 
-import anndata as ad
 import numpy as np
-import scipy.sparse as sp
 
 from vcc26.bundle import Bundle
-from vcc26.predict import assemble
+from vcc26.predict import Block, write_prediction
 from vcc26.sampling import SampledSets
 from vcc26.state import (
     StateModel,
@@ -26,31 +25,31 @@ from vcc26.state import (
 TARGET_SUM = 1300.0
 
 
-def predict_context(
-    context: str, sets: SampledSets, model: StateModel, cols: np.ndarray, target_sum: float
-) -> ad.AnnData:
-    controls = sets.controls[context]
+def state_blocks(
+    sets: SampledSets, model: StateModel, cols: np.ndarray, target_sum: float
+) -> Iterator[Block]:
+    """One predicted block per (context, target gene), in submission order."""
     present = cols >= 0
-    blocks, labels, skipped = [], [], []
-    for task, rows in sets.items(context):
-        cells = controls[rows]
-        if model.knows(task.target_gene):
-            predicted = model.predict(to_model_space(cells, cols, target_sum), task.target_gene)
-            block = to_counts(predicted[:, present], library_size(cells, cols))
-            blocks.append(merge_counts(cells, block, cols[present]))
-        else:
-            # Outside the model's vocabulary the model can only return its unperturbed
-            # profile, and writing that over real control counts scores below the control
-            # floor. Leave the cells alone instead.
-            blocks.append(cells)
-            skipped.append(task.target_gene)
-        labels.extend([task.target_gene] * task.n_cells)
-    if skipped:
-        print(
-            f"context {context}: {len(skipped)}/{len(sets.bundle.perts)} targets outside the "
-            f"model's vocabulary, left as controls"
-        )
-    return assemble(sp.vstack(blocks, format="csr"), labels, context, sets.bundle.genes)
+    for context in sets.bundle.contexts:
+        controls = sets.controls[context]
+        skipped = []
+        for task, rows in sets.items(context):
+            cells = controls[rows]
+            if model.knows(task.target_gene):
+                predicted = model.predict(to_model_space(cells, cols, target_sum), task.target_gene)
+                block = to_counts(predicted[:, present], library_size(cells, cols))
+                yield task, merge_counts(cells, block, cols[present])
+            else:
+                # Outside the model's vocabulary the model can only return its unperturbed
+                # profile, and writing that over real control counts scores below the
+                # control floor. Leave the cells alone instead.
+                yield task, cells
+                skipped.append(task.target_gene)
+        if skipped:
+            print(
+                f"context {context}: {len(skipped)}/{len(sets.bundle.perts)} targets outside "
+                f"the model's vocabulary, left as controls"
+            )
 
 
 def main() -> None:
@@ -67,12 +66,9 @@ def main() -> None:
     sets = SampledSets(bundle, seed=args.seed)
     model = StateModel.load(args.model_dir)
     cols = gene_columns(model.genes, bundle.genes)
-    pred = ad.concat(
-        [predict_context(c, sets, model, cols, args.target_sum) for c in bundle.contexts]
-    )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    pred.write_h5ad(args.output)
-    print(f"{args.output}: {pred.n_obs} cells x {pred.n_vars} genes, nnz={pred.X.nnz:,}")
+    stream = state_blocks(sets, model, cols, args.target_sum)
+    n_cells, nnz = write_prediction(args.output, bundle.genes, stream)
+    print(f"{args.output}: {n_cells} cells x {len(bundle.genes)} genes, nnz={nnz:,}")
 
 
 if __name__ == "__main__":
