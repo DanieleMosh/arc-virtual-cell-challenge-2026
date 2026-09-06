@@ -60,6 +60,13 @@ item per (context, target gene) — `x` is a `[400, 18533]` float tensor of samp
 counts plus the `context`/`target_gene` labels. There is no train loader: the challenge
 ships no perturbed cells.
 
+Run `make calls BASELINE=<name>` before building a submission. Four of the six scored
+metrics look only at the genes a prediction calls differentially expressed, with the
+target's own gene removed first, and a prediction that calls **nothing** scores 0 there —
+far below the baseline, not neutral. `control` and `knockdown` are both silent by that
+measure; `knockdown` lost 94% of its score to it (-0.3026, entry `rxjggqgi5qLWzslKJphl`).
+The check needs no ground truth and no submission file, only the controls bundle.
+
 | Baseline | What it does | Score |
 |---|---|---|
 | `control` | resampled controls, unperturbed — the scoring floor by construction | ~0 (not submitted) |
@@ -67,6 +74,7 @@ ships no perturbed cells.
 | `state` | Arc's released STATE checkpoint applied to the same sampled cells (`make predict BASELINE=state`); the model's genes are overwritten with its output, the rest keep control counts | pending |
 
 ```sh
+make calls   BASELINE=control   # does it call any off-target DE genes? (see below)
 make predict BASELINE=control   # -> predictions/control.h5ad
 make prep BASELINE=control      # validate locally + package -> predictions/control.vcc
 make submit BASELINE=control    # upload and wait for the score (2 submissions/day)

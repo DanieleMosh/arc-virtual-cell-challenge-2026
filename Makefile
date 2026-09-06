@@ -1,4 +1,4 @@
-.PHONY: setup data verify predict prep submit state-model lint fmt
+.PHONY: setup data verify calls predict prep submit state-model lint fmt
 
 ROUND ?= validation
 BASELINE ?= control
@@ -21,6 +21,9 @@ data: ## Download and unpack the validation controls bundle (requires `vcc login
 
 verify: ## Sanity-check the downloaded bundle
 	uv run scripts/verify_data.py $(DATA)
+
+calls: ## Count the off-target DE genes $(BASELINE) calls — run before spending a slot
+	uv run scripts/de_calls.py $(BASELINE) --data $(DATA)
 
 ifeq ($(BASELINE),state)
 predict: ## Build $(PRED).h5ad with the STATE model in $(MODEL_DIR)
