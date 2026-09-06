@@ -31,13 +31,25 @@ def predict_context(
 ) -> ad.AnnData:
     controls = sets.controls[context]
     present = cols >= 0
-    blocks, labels = [], []
+    blocks, labels, skipped = [], [], []
     for task, rows in sets.items(context):
         cells = controls[rows]
-        predicted = model.predict(to_model_space(cells, cols, target_sum), task.target_gene)
-        block = to_counts(predicted[:, present], library_size(cells, cols))
-        blocks.append(merge_counts(cells, block, cols[present]))
+        if model.knows(task.target_gene):
+            predicted = model.predict(to_model_space(cells, cols, target_sum), task.target_gene)
+            block = to_counts(predicted[:, present], library_size(cells, cols))
+            blocks.append(merge_counts(cells, block, cols[present]))
+        else:
+            # Outside the model's vocabulary the model can only return its unperturbed
+            # profile, and writing that over real control counts scores below the control
+            # floor. Leave the cells alone instead.
+            blocks.append(cells)
+            skipped.append(task.target_gene)
         labels.extend([task.target_gene] * task.n_cells)
+    if skipped:
+        print(
+            f"context {context}: {len(skipped)}/{len(sets.bundle.perts)} targets outside the "
+            f"model's vocabulary, left as controls"
+        )
     return assemble(sp.vstack(blocks, format="csr"), labels, context, sets.bundle.genes)
 
 

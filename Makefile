@@ -1,4 +1,4 @@
-.PHONY: setup data verify predict prep submit state-model lint fmt
+.PHONY: setup data verify predict prep submit state-model test lint fmt
 
 ROUND ?= validation
 BASELINE ?= control
@@ -38,6 +38,9 @@ submit: ## Upload $(PRED).vcc to the leaderboard (2 per day)
 
 state-model: ## Download the STATE checkpoint into $(MODEL_DIR)
 	uv run --extra state scripts/download_state.py --repo $(STATE_REPO) --run $(STATE_RUN)
+
+test: ## Run the pipeline invariant checks (no data needed)
+	uv run tests/test_pipeline.py
 
 lint: ## Ruff lint + format check (mirrors CI)
 	uv run ruff check .

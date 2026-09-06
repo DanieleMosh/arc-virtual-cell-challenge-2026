@@ -8,8 +8,6 @@ import numpy as np
 import scipy.sparse as sp
 import torch
 
-CONTROL = "non-targeting"
-
 
 @dataclass(frozen=True, eq=False)
 class StateModel:
@@ -32,14 +30,20 @@ class StateModel:
         pert_map = torch.load(model_dir / "pert_onehot_map.pt", weights_only=False)
         return cls(model_dir, genes, net, pert_map)
 
+    def knows(self, target_gene: str) -> bool:
+        """Whether the model's perturbation vocabulary covers this target."""
+        return target_gene in self.pert_map
+
     def predict(self, x: np.ndarray, target_gene: str) -> np.ndarray:
         """Predict expression for cells `x` (model space), all under one perturbation.
 
-        A target outside the model's vocabulary gets the control one-hot (same fallback
-        as `state tx infer`). The batch index is fixed to 0: the challenge contexts are
-        not in the model's batch vocabulary (Replogle gem groups).
+        Raises on a target outside the model's vocabulary — callers check `knows` first.
+        `state tx infer` substitutes the control one-hot there, which silently returns an
+        unperturbed prediction; the caller decides what to do instead. The batch index is
+        fixed to 0: the challenge contexts are not in the model's batch vocabulary
+        (Replogle gem groups).
         """
-        vec = self.pert_map.get(target_gene, self.pert_map[CONTROL]).float()
+        vec = self.pert_map[target_gene].float()
         window = int(self.net.cell_sentence_len)
         out = []
         with torch.no_grad():

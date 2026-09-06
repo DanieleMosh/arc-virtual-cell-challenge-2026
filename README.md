@@ -64,7 +64,7 @@ ships no perturbed cells.
 |---|---|---|
 | `control` | resampled controls, unperturbed — the scoring floor by construction | ~0 (not submitted) |
 | `knockdown` | `control` + target gene scaled to 20% (the CRISPRi on-target effect) | pending |
-| `state` | Arc's released STATE checkpoint applied to the same sampled cells (`make predict BASELINE=state`); the model's genes are overwritten with its output, the rest keep control counts | pending |
+| `state` | Arc's released STATE checkpoint applied to the same sampled cells (`make predict BASELINE=state`); the model's genes take its output, the rest keep control counts | identical to `control` by construction — the checkpoint covers none of the 300 targets, see below |
 
 ```sh
 make predict BASELINE=control   # -> predictions/control.h5ad
@@ -84,12 +84,17 @@ non-commercial State Model license — fine for personal participation; outputs 
 `make predict BASELINE=state` runs the model directly (`src/vcc26/state.py`) on the exact
 control cells `SampledSets` draws for every baseline: cells are rescaled to the model's
 raw-count training depth, forward-passed in windows of `cell_set_len`, rescaled back to
-each cell's library size, and merged over the model's genes. Targets outside the model's
-perturbation vocabulary fall back to its control one-hot, and the batch index is fixed
-to 0 (the contexts are not Replogle gem groups) — for the released checkpoints that is
-all 300 targets, so out of the box this predicts the model's unperturbed profile, which
-for an unseen 10x Flex context is close to its K562 training profile. The pipeline is
-the point: a self-trained run directory drops into `MODEL_DIR`.
+each cell's library size, and merged over the model's genes. The batch index is fixed to 0
+(the contexts are not Replogle gem groups).
+
+Targets the model's perturbation vocabulary does not cover keep their control counts
+unchanged, and the run reports how many. The released checkpoints cover none of the 300
+challenge targets — their vocabulary is one-hot over Replogle genes — so out of the box
+this reduces to the `control` baseline. It used to substitute the model's control one-hot
+instead (what `state tx infer` does), which wrote an unperturbed K562-shaped profile over
+real control counts — a chimera of two cell states, and one that can score below the
+control floor. The pipeline is the point: a self-trained run directory, with a
+perturbation representation that generalizes to unseen targets, drops into `MODEL_DIR`.
 
 ## What a submission looks like
 
@@ -113,7 +118,10 @@ upload (`--dry-run` to only validate).
 
 - Python 3.12, [uv](https://docs.astral.sh/uv/)-managed; minimal dependencies.
 - All changes land via PRs, squash-merged into `main`.
-- `make lint` (ruff check + format) must pass; CI enforces it on PRs.
+- `make lint` (ruff check + format) and `make test` must pass; CI enforces both on PRs.
+- `tests/test_pipeline.py` holds the invariants a submission depends on (the control
+  baseline is the sampled cells untouched; a baseline only changes what it claims to).
+  It builds its own synthetic bundle, so it needs no downloaded data.
 - Model code lives in `src/vcc26/`; one-off tooling in `scripts/`.
 
 ## Training data candidates
