@@ -72,6 +72,22 @@ make prep BASELINE=control      # validate locally + package -> predictions/cont
 make submit BASELINE=control    # upload and wait for the score (2 submissions/day)
 ```
 
+### How big a submission is
+
+The controls are ~32% dense, so *every* submission — control, knockdown, a trained model —
+is 360,000 x 18,533 at ~2.1e9 nonzeros: **15.5 GiB** as float32 CSR, 16.7 GB on disk.
+
+`make predict` streams that to the .h5ad one 400-cell block at a time
+(`vcc26.predict.write_prediction`), so it runs in a couple of GiB. It used to build the
+whole matrix in memory via `sp.vstack` + `ad.concat` and was SIGKILLed on an 18 GiB
+laptop — exit 137, no traceback.
+
+`vcc prep` does not stream: it reads the whole matrix and needs **~22 GiB** even on its
+cheapest no-copy path. So packaging and submitting need a bigger machine than predicting
+does, and 20+ GiB of free disk for the .h5ad and the .vcc side by side. The CLI's
+`vcc/sizing.py` is the authority on both numbers (and on the 4.75e9-nonzero hard cap,
+which we are well under).
+
 ## STATE
 
 STATE's dependencies are an optional extra: `uv sync --extra state` (the `make` targets below

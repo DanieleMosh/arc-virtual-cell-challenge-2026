@@ -15,14 +15,13 @@ profiles across targets) cancels out, leaving the fold change on top of the real
 """
 
 import argparse
+from collections.abc import Iterator
 from pathlib import Path
 
-import anndata as ad
 import numpy as np
-import scipy.sparse as sp
 
 from vcc26.bundle import Bundle
-from vcc26.predict import assemble
+from vcc26.predict import Block, write_prediction
 from vcc26.sampling import SampledSets
 from vcc26.state import (
     CONTROL,
@@ -38,40 +37,39 @@ from vcc26.state import (
 TARGET_SUM = 1300.0
 
 
-def predict_context(
-    context: str,
+def state_blocks(
     sets: SampledSets,
     model: StateModel,
     cols: np.ndarray,
     target_sum: float,
     space: str = "counts",
     mode: str = "direct",
-) -> ad.AnnData:
-    controls = sets.controls[context]
+) -> Iterator[Block]:
+    """One predicted block per (context, target gene), in submission order."""
     present = cols >= 0
     log = space == "log1p"
-    blocks, labels, missing = [], [], []
-    for task, rows in sets.items(context):
-        cells = controls[rows]
-        if not model.knows(task.target_gene):
-            missing.append(task.target_gene)
-        x = to_model_space(cells, cols, target_sum)
-        inp = np.log1p(x) if log else x
-        predicted = model.predict(inp, task.target_gene)
-        if mode == "delta":
-            predicted = inp + predicted - model.predict(inp, CONTROL)
-        if log:
-            predicted = np.expm1(predicted)
-        predicted = predicted.clip(0)
-        block = to_counts(predicted[:, present], library_size(cells, cols))
-        blocks.append(merge_counts(cells, block, cols[present]))
-        labels.extend([task.target_gene] * task.n_cells)
-    if missing:
-        print(
-            f"context {context}: {len(missing)}/{len(sets.bundle.perts)} targets outside the "
-            f"model's vocabulary, predicted from the control one-hot"
-        )
-    return assemble(sp.vstack(blocks, format="csr"), labels, context, sets.bundle.genes)
+    for context in sets.bundle.contexts:
+        controls = sets.controls[context]
+        missing = []
+        for task, rows in sets.items(context):
+            cells = controls[rows]
+            if not model.knows(task.target_gene):
+                missing.append(task.target_gene)
+            x = to_model_space(cells, cols, target_sum)
+            inp = np.log1p(x) if log else x
+            predicted = model.predict(inp, task.target_gene)
+            if mode == "delta":
+                predicted = inp + predicted - model.predict(inp, CONTROL)
+            if log:
+                predicted = np.expm1(predicted)
+            predicted = predicted.clip(0)
+            block = to_counts(predicted[:, present], library_size(cells, cols))
+            yield task, merge_counts(cells, block, cols[present])
+        if missing:
+            print(
+                f"context {context}: {len(missing)}/{len(sets.bundle.perts)} targets outside "
+                f"the model's vocabulary, predicted from the control one-hot"
+            )
 
 
 def main() -> None:
@@ -91,15 +89,9 @@ def main() -> None:
     model = StateModel.load(args.model_dir)
     print(f"{args.model_dir}: {len(model.genes)} genes, {model.device}")
     cols = gene_columns(model.genes, bundle.genes)
-    pred = ad.concat(
-        [
-            predict_context(c, sets, model, cols, args.target_sum, args.space, args.mode)
-            for c in bundle.contexts
-        ]
-    )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    pred.write_h5ad(args.output)
-    print(f"{args.output}: {pred.n_obs} cells x {pred.n_vars} genes, nnz={pred.X.nnz:,}")
+    stream = state_blocks(sets, model, cols, args.target_sum, args.space, args.mode)
+    n_cells, nnz = write_prediction(args.output, bundle.genes, stream)
+    print(f"{args.output}: {n_cells} cells x {len(bundle.genes)} genes, nnz={nnz:,}")
 
 
 if __name__ == "__main__":
