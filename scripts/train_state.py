@@ -1,11 +1,16 @@
 """Train a STATE transition model on Arc's support set, tracked in MLflow.
 
-Arc's Virtual Cell Challenge recipe: `state_sm` with ESM-2 perturbation features, so any gene
-symbol is representable at inference. Wraps `state tx train`; extra arguments are passed
-through as Hydra overrides (e.g. `data.kwargs.num_workers=4`).
+Arc's Virtual Cell Challenge recipe (its training Colab): `model=state` — 512-cell sets,
+hidden 768, an 8-layer Llama backbone, one-layer encoders — with ESM-2 perturbation
+features, so any gene symbol is representable at inference; trained on `.X` (18,080 genes,
+`output_space=all`) with the energy distance. `--model state_sm` is the paper's small
+variant (128-cell sets, 672 hidden, 4 layers), which our first run used. Wraps
+`state tx train`; extra arguments are passed through as Hydra overrides (e.g.
+`training.batch_size=8` if 512-cell sets do not fit the GPU).
 
 Usage: MLFLOW_TRACKING_URI=... uv run --extra state --extra train scripts/train_state.py \
-           --support-set DIR --output-dir DIR [--name NAME] [--max-steps N] [overrides...]
+           --support-set DIR --output-dir DIR [--name NAME] [--model state|state_sm]
+           [--max-steps N] [overrides...]
 """
 
 import argparse
@@ -16,14 +21,16 @@ TOML = Path(__file__).resolve().parents[1] / "configs" / "support_set.toml"
 EXPERIMENT = "vcc-2026/state"
 
 
-def recipe(support_set: Path, toml: Path, output_dir: Path, name: str, max_steps: int) -> list[str]:
+def recipe(
+    support_set: Path, toml: Path, output_dir: Path, name: str, max_steps: int, model: str
+) -> list[str]:
     return [
         f"data.kwargs.toml_config_path={toml}",
         "data.kwargs.pert_col=target_gene",
         "data.kwargs.control_pert=non-targeting",
         "data.kwargs.batch_col=batch_var",  # the only batch column all six files share
         f"data.kwargs.perturbation_features_file={support_set / 'ESM2_pert_features.pt'}",
-        "model=state_sm",
+        f"model={model}",
         f"training.max_steps={max_steps}",
         "use_wandb=false",
         f"output_dir={output_dir}",
@@ -59,7 +66,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--support-set", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--name", default="state-sm--esm2-40k--s42")
+    parser.add_argument("--name", default="state--esm2-40k--s42")
+    parser.add_argument("--model", default="state", choices=["state", "state_sm"])
     parser.add_argument("--max-steps", type=int, default=40_000)
     parser.add_argument("--experiment", default=EXPERIMENT)
     parser.add_argument(
@@ -79,7 +87,10 @@ def main() -> None:
     toml = resolve_toml(support_set, run_dir)
     # The support set is log1p of raw counts at each cell's own depth; tell `predict` so.
     write_predict_toml(run_dir, space="log1p", target_sum=0)
-    overrides = recipe(support_set, toml, output_dir, args.name, args.max_steps) + args.overrides
+    overrides = (
+        recipe(support_set, toml, output_dir, args.name, args.max_steps, args.model)
+        + args.overrides
+    )
     if uri := os.environ.get("MLFLOW_TRACKING_URI"):
         track_in_mlflow(args.experiment, args.name, uri)
     if not args.no_ram:
