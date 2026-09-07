@@ -1,9 +1,10 @@
-.PHONY: setup data verify predict prep submit state-model support-set train plot test lint fmt
+.PHONY: setup data verify predict prep submit state-model support-set train plot holdout score test lint fmt
 
-ROUND ?= validation
+ROUND ?= validation   # validation | final | holdout-<context> (see `make holdout`)
 BASELINE ?= control
 DATA = data/$(ROUND)
-PRED ?= predictions/$(BASELINE)
+PRED ?= predictions/$(ROUND)/$(BASELINE)
+HOLDOUT ?= hepg2      # support-set context to score against locally
 STATE_REPO ?= arcinstitute/st-x-replogle-full
 STATE_RUN ?= k562_0.99
 MODEL_DIR ?= models/$(notdir $(STATE_REPO))/$(STATE_RUN)
@@ -21,9 +22,10 @@ RUN_DIR ?= models/runs
 RUN_NAME ?= state-sm--esm2-40k--s42
 MAX_STEPS ?= 40000
 
-setup: ## Install the environment and the vcc CLI
+setup: ## Install the environment, the vcc CLI and the cell-eval2 scorer
 	uv sync
 	uv tool install vcc-cli
+	uv tool install cell-eval2
 
 # Rounds keep separate directories: the final bundle (Oct 22) ships its own
 # gene_names.csv / pert_counts.csv, which would collide in a flat data/.
@@ -49,6 +51,15 @@ prep: ## Validate and package $(PRED).h5ad into $(PRED).vcc
 
 submit: ## Upload $(PRED).vcc to the leaderboard (2 per day)
 	vcc submit $(PRED).vcc -m $(BASELINE) --wait
+
+# Local scoring loop: a held-out support-set context becomes a bundle (its controls) plus a
+# reference (its perturbed cells); predict on it like any round, then score with the
+# official scorer. `make holdout` -> `make predict ROUND=holdout-hepg2 ...` -> `make score ...`.
+holdout: ## Build data/holdout-$(HOLDOUT) from $(SUPPORT_SET)/$(HOLDOUT).h5
+	uv run scripts/make_holdout.py $(SUPPORT_SET)/$(HOLDOUT).h5 -o data/holdout-$(HOLDOUT)
+
+score: ## Score $(PRED).h5ad against $(DATA)/real.h5ad with cell-eval2, on the leaderboard's scale
+	uv run scripts/score.py $(PRED).h5ad --data $(DATA)
 
 state-model: ## Download the STATE checkpoint into $(MODEL_DIR)
 	uv run --extra state scripts/download_state.py --repo $(STATE_REPO) --run $(STATE_RUN)

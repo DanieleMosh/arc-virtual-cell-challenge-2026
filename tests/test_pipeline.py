@@ -14,8 +14,10 @@ import scipy.sparse as sp
 
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL
 from vcc26.bundle import Bundle
+from vcc26.holdout import HoldoutSpec, build
 from vcc26.predict import blocks, write_prediction
 from vcc26.sampling import SampledSets
+from vcc26.scoring import with_controls
 from vcc26.state import gene_columns, merge_counts
 
 GENES = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"]
@@ -112,10 +114,56 @@ def check_merge_counts_places_columns(bundle: Bundle, tmp: Path) -> None:
     assert abs(merged - controls).nnz == 0, "merge_counts scattered columns to the wrong place"
 
 
+def check_holdout_splits_a_context(bundle: Bundle, tmp: Path) -> None:
+    """A support-set context becomes a bundle of its controls plus a reference of the rest."""
+    rng = np.random.default_rng(11)
+    labels = ["non-targeting"] * 30 + ["BBB"] * 12 + ["DDD"] * 8 + ["EEE"] * 2
+    counts = rng.integers(0, 30, size=(len(labels), len(GENES))).astype(np.float32)
+    source = ad.AnnData(
+        X=sp.csr_matrix(np.log1p(counts)),  # the support set is log1p of raw counts
+        obs=pd.DataFrame({"target_gene": labels}, index=[f"c{i}" for i in range(len(labels))]),
+        var=pd.DataFrame(index=pd.Index(GENES, name="gene")),
+    )
+    source.uns["log1p"] = {}
+    src = tmp / "ctx.h5"
+    source.write_h5ad(src)
+
+    out = tmp / "holdout-ctx"
+    spec = HoldoutSpec(n_targets=5, n_cells=10, min_cells=5, n_controls=20, seed=SEED)
+    summary = build(src, out, "ctx", spec)
+    assert summary == {"targets": 2, "reference_cells": 18, "controls": 20, "genes": 6}, summary
+
+    held = Bundle.load(out)
+    assert held.contexts == ["ctx"] and held.genes == GENES, "bundle layout"
+    assert held.perts == {"BBB": 10, "DDD": 10}, f"pert_counts {held.perts}"
+    controls = held.load_controls("ctx")
+    assert controls.n_obs == 20 and (controls.obs["target_gene"] == "non-targeting").all()
+    x = controls.X.toarray()
+    assert x.min() >= 0 and np.array_equal(x, np.rint(x)), "controls are not integer counts"
+
+    real = ad.read_h5ad(out / "real.h5ad")
+    assert real.obs["target_gene"].value_counts().to_dict() == {
+        "non-targeting": 20,
+        "BBB": 10,
+        "DDD": 8,
+    }, real.obs["target_gene"].value_counts().to_dict()
+    assert set(real.obs_names) >= set(controls.obs_names), "reference lost the control cells"
+    assert np.array_equal(real[controls.obs_names].X.toarray(), x), "controls differ in reference"
+    matched = real.obs_names.map(lambda n: int(n[1:]))
+    assert np.array_equal(real.X.toarray(), counts[matched]), "expm1 round trip"
+
+    pred = predict(held, "control", tmp)
+    scored = ad.read_h5ad(with_controls(tmp / "control.h5ad", held, tmp / "scored.h5ad"))
+    assert scored.n_obs == pred.n_obs + 20 and scored.obs_names.is_unique, "controls appended"
+    assert scored.obs["target_gene"].value_counts()["non-targeting"] == 20, "control label"
+    assert list(scored.var_names) == GENES, "gene axis kept"
+
+
 CHECKS = (
     check_control_is_identity,
     check_knockdown_touches_only_the_target,
     check_merge_counts_places_columns,
+    check_holdout_splits_a_context,
 )
 
 
