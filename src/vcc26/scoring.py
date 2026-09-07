@@ -29,20 +29,20 @@ def real_bundle(data: Path) -> Path:
     bundle = data / "real-bundle"
     if (bundle / "manifest.json").exists():
         return bundle
-    real = data / "real.h5ad"
-    if not (data / "baseline" / "baseline_agg.csv").exists():  # ~15 min on 45 targets
-        run("baseline", "-ar", real, *PRESET, *COUNTS, "-o", data / "baseline")
-    run(
-        "prep-real-bundle",
-        "--real",
-        real,
-        "--baseline",
-        data / "baseline",
-        "-o",
-        bundle,
-        *PRESET,
-        *COUNTS,
-    )
+    real, baseline = data / "real.h5ad", data / "baseline" / "pred.h5ad"
+    if not baseline.exists():  # ~15 min on 45 targets
+        run(
+            "baseline",
+            "-ar",
+            real,
+            *PRESET,
+            *COUNTS,
+            "-o",
+            baseline.parent,
+            "--save-pred",
+            baseline,
+        )
+    run("prep-real-bundle", "--real", real, "--baseline", baseline, "-o", bundle, *PRESET, *COUNTS)
     return bundle
 
 
