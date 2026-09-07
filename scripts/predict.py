@@ -1,27 +1,44 @@
-"""Build a prediction .h5ad for one baseline.
+"""Build a prediction .h5ad with a baseline.
 
-Usage: uv run scripts/predict.py <baseline> [--data DIR] [-o OUT.h5ad] [--seed N]
+Usage: uv run scripts/predict.py <control|knockdown|transfer> [--data DIR] [-o OUT.h5ad]
+           [--signatures NPZ] [--scale S]
+
+`transfer` needs signatures built by scripts/build_signatures.py; `--scale` multiplies
+the signature (1 = the mean response as measured in the training contexts).
 """
 
 import argparse
 from pathlib import Path
 
-from vcc26.baselines import BASELINES
+from vcc26.baselines import BASELINES, transfer
 from vcc26.bundle import Bundle
 from vcc26.predict import blocks, write_prediction
+from vcc26.signatures import Signatures
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("baseline", choices=BASELINES)
+    parser.add_argument("baseline", choices=[*BASELINES, "transfer"])
     parser.add_argument("--data", type=Path, default=Path("data/validation"))
-    parser.add_argument("-o", "--output", type=Path)
+    parser.add_argument("-o", "--output", type=Path, default=None)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--signatures", type=Path, default=Path("models/signatures/all.npz"))
+    parser.add_argument("--scale", type=float, default=1.0)
     args = parser.parse_args()
     output = args.output or Path("predictions") / f"{args.baseline}.h5ad"
 
     bundle = Bundle.load(args.data)
-    stream = blocks(bundle, BASELINES[args.baseline], seed=args.seed)
+    if args.baseline == "transfer":
+        signatures = Signatures.load(args.signatures)
+        known = sum(t in set(signatures.targets) for t in bundle.perts)
+        print(
+            f"{args.signatures}: {len(signatures.targets)} targets; "
+            f"{known}/{len(bundle.perts)} bundle targets covered, the rest get the generic response"
+        )
+        perturb = transfer(signatures, bundle.genes, args.scale)
+    else:
+        perturb = BASELINES[args.baseline]
+    stream = blocks(bundle, perturb, seed=args.seed)
     n_cells, nnz = write_prediction(output, bundle.genes, stream)
     print(f"{output}: {n_cells} cells x {len(bundle.genes)} genes, nnz={nnz:,}")
 

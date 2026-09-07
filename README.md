@@ -65,12 +65,24 @@ ships no perturbed cells.
 | `control` | resampled controls, unperturbed | ~-0.30 (inferred, see below) |
 | `knockdown` | `control` + target gene scaled to 20% (the CRISPRi on-target effect) | **-0.3026** (entry `rxjggqgi5qLWzslKJphl`) |
 | `state` | Arc's released STATE checkpoint applied to the same sampled cells (`make predict BASELINE=state`); the model's genes take its output, the rest keep control counts | identical to `control` by construction — the checkpoint covers none of the 300 targets, see below |
+| `transfer` | cross-context signature transfer: each sampled cell is moved by the target's mean log-fold response across the training contexts that perturbed it (`make signatures`), or by the generic CRISPRi response for targets none did | pending |
 
 ```sh
 make predict BASELINE=control   # -> predictions/control.h5ad
 make prep BASELINE=control      # validate locally + package -> predictions/control.vcc
 make submit BASELINE=control    # upload and wait for the score (2 submissions/day)
 ```
+
+### Signature transfer
+
+`make signatures` streams the support set (`SUPPORT_SET`) once and stores, per target,
+the mean log1p(CP10k) delta between its cells and the file's controls, averaged across
+the files (= cell lines) that perturbed it with weights capped at 500 cells, plus the
+generic response (mean over all targets): `models/signatures/all.npz`. `EXCLUDE=hepg2`
+leaves a context out so that `make score ROUND=holdout-hepg2 BASELINE=transfer
+SIGNATURES=models/signatures/not-hepg2.npz` is honest. `SCALE=` shrinks or stretches the
+signature. This is the pseudobulk-and-residual recipe the 2025 top three converged on,
+and the yardstick every STATE variant has to beat under the 2026 scorer.
 
 ### How big a submission is
 

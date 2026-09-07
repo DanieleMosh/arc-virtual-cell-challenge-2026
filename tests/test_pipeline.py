@@ -12,11 +12,12 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL
+from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL, transfer
 from vcc26.bundle import Bundle
 from vcc26.holdout import HoldoutSpec, build
 from vcc26.predict import blocks, write_prediction
 from vcc26.sampling import SampledSets
+from vcc26.signatures import Signatures, combine, file_means
 from vcc26.state import (
     from_model_space,
     gene_columns,
@@ -184,12 +185,61 @@ def check_model_space_round_trip(bundle: Bundle, tmp: Path) -> None:
     assert read_predict_toml(run) == ("log1p", 0.0), "predict.toml round trip"
 
 
+def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
+    """Signatures recover a planted response, and transfer applies it in log-CP10k space."""
+    rng = np.random.default_rng(3)
+    n = 60
+    half = rng.integers(5, 40, size=(n // 2, len(GENES))).astype(np.float64)
+    # Two training contexts; in both, BBB knocks itself down 5x and doubles EEE. The
+    # perturbed cells are the control cells with only that change, so nothing else moves.
+    files = []
+    for k, ctx in enumerate(("k562", "rpe1")):
+        counts = np.vstack([half, half]) * (1 + k)  # a different depth per context
+        counts[n // 2 :, 1] /= 5
+        counts[n // 2 :, 4] *= 2
+        labels = ["non-targeting"] * (n // 2) + ["BBB"] * (n // 2)
+        adata = ad.AnnData(
+            X=sp.csr_matrix(np.log1p(np.rint(counts))),
+            obs=pd.DataFrame({"target_gene": labels}, index=[f"{ctx}{i}" for i in range(n)]),
+            var=pd.DataFrame(index=pd.Index(GENES, name="gene")),
+        )
+        adata.write_h5ad(tmp / f"{ctx}.h5")
+        files.append(file_means(tmp / f"{ctx}.h5", chunk=7))
+    sig = combine(files)
+    assert sig.targets == ["BBB"] and sig.n_contexts.tolist() == [2], "targets/contexts"
+    assert sig.n_cells.tolist() == [n], "cells behind the mean"
+    d = sig.delta[0]
+    assert d[1] < -np.log(4) and d[4] > np.log(1.7), f"planted response not recovered: {d}"
+    assert abs(d[[0, 2, 3, 5]]).max() < 0.15, f"untouched genes moved: {d}"
+    assert np.allclose(sig.generic, d), "one target: generic equals its delta"
+    path = tmp / "sig.npz"
+    sig.save(path)
+    loaded = Signatures.load(path)
+    assert loaded.targets == sig.targets and np.allclose(loaded.delta, sig.delta), "npz round trip"
+    assert np.allclose(loaded.delta_for("BBB"), d) and np.allclose(loaded.delta_for("ZZZ"), d)
+
+    perturb = transfer(loaded, bundle.genes)
+    controls = sp.csr_matrix(bundle.load_controls("A").X)
+    out = perturb(controls, 1)
+    x, y = controls.toarray(), out.toarray()
+    assert (y >= 0).all() and np.array_equal(y, np.rint(y)), "not integer counts"
+    lfc = np.log2((y.mean(0) + 1e-9) / (x.mean(0) + 1e-9))
+    assert lfc[1] < -1.5 and lfc[4] > 0.7, f"transfer did not apply the signature: {lfc}"
+    assert abs(lfc[[0, 2, 3, 5]]).max() < 0.3, f"transfer moved untouched genes: {lfc}"
+    # Six genes, two of them moved: the library moves with them, but not out of range.
+    assert np.allclose(y.sum(1), x.sum(1), rtol=0.6), "library sizes drifted"
+    assert abs(transfer(loaded, bundle.genes, scale=0.0)(controls, 1) - controls).nnz == 0, (
+        "scale 0 is not the identity"
+    )
+
+
 CHECKS = (
     check_control_is_identity,
     check_knockdown_touches_only_the_target,
     check_merge_counts_places_columns,
     check_holdout_splits_a_context,
     check_model_space_round_trip,
+    check_transfer_moves_cells_by_the_signature,
 )
 
 
