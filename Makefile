@@ -1,4 +1,4 @@
-.PHONY: setup data verify predict prep submit state-model support-set train plot lint fmt
+.PHONY: setup data verify predict prep submit state-model support-set train plot test lint fmt
 
 ROUND ?= validation
 BASELINE ?= control
@@ -67,6 +67,9 @@ train: ## Train STATE (state_sm + ESM-2 features) into $(RUN_DIR)/$(RUN_NAME); t
 
 plot: ## Plot the training curves of $(RUN_DIR)/$(RUN_NAME) into docs/training/
 	uv run --extra train scripts/plot_metrics.py $(RUN_DIR)/$(RUN_NAME)
+
+test: ## Run the pipeline invariant checks (no data needed)
+	uv run tests/test_pipeline.py
 
 lint: ## Ruff lint + format check (mirrors CI)
 	uv run ruff check .

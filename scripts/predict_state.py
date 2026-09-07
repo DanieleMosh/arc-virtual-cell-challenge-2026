@@ -50,9 +50,11 @@ def predict_context(
     controls = sets.controls[context]
     present = cols >= 0
     log = space == "log1p"
-    blocks, labels = [], []
+    blocks, labels, missing = [], [], []
     for task, rows in sets.items(context):
         cells = controls[rows]
+        if not model.knows(task.target_gene):
+            missing.append(task.target_gene)
         x = to_model_space(cells, cols, target_sum)
         inp = np.log1p(x) if log else x
         predicted = model.predict(inp, task.target_gene)
@@ -64,6 +66,11 @@ def predict_context(
         block = to_counts(predicted[:, present], library_size(cells, cols))
         blocks.append(merge_counts(cells, block, cols[present]))
         labels.extend([task.target_gene] * task.n_cells)
+    if missing:
+        print(
+            f"context {context}: {len(missing)}/{len(sets.bundle.perts)} targets outside the "
+            f"model's vocabulary, predicted from the control one-hot"
+        )
     return assemble(sp.vstack(blocks, format="csr"), labels, context, sets.bundle.genes)
 
 

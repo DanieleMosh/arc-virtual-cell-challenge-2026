@@ -38,12 +38,19 @@ class StateModel:
     def device(self) -> torch.device:
         return next(self.net.parameters()).device
 
+    def knows(self, target_gene: str) -> bool:
+        """Whether the model's perturbation vocabulary covers this target."""
+        return target_gene in self.pert_map
+
     def predict(self, x: np.ndarray, target_gene: str) -> np.ndarray:
         """Predict expression for cells `x` (model space), all under one perturbation.
 
-        A target outside the model's vocabulary gets the control one-hot (same fallback
-        as `state tx infer`). The batch index is fixed to 0: the challenge contexts are
-        not in the model's batch vocabulary (Replogle gem groups).
+        A target outside the model's vocabulary gets the control one-hot, the same
+        fallback as `state tx infer`. That silently returns an unperturbed prediction, so
+        a caller that must not write one over real control counts checks `knows` first —
+        while `--mode delta`, which subtracts `predict(CONTROL)`, wants exactly this
+        behaviour and cancels itself out. The batch index is fixed to 0: the challenge
+        contexts are not in the model's batch vocabulary (Replogle gem groups).
         """
         device = self.device
         vec = self.pert_map.get(target_gene, self.pert_map[CONTROL]).float().to(device)
