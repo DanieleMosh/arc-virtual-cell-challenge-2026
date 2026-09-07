@@ -90,14 +90,6 @@ class StateModel:
             "batch": torch.zeros(len(x), dtype=torch.long, device=device),
         }
 
-    @property
-    def device(self) -> torch.device:
-        return next(self.net.parameters()).device
-
-    def knows(self, target_gene: str) -> bool:
-        """Whether the model's perturbation vocabulary covers this target."""
-        return target_gene in self.pert_map
-
     def predict(self, x: np.ndarray, target_gene: str) -> np.ndarray:
         """Predict expression for cells `x` (model space), all under one perturbation.
 

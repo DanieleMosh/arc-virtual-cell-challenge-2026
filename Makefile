@@ -1,18 +1,29 @@
-.PHONY: setup data verify predict prep submit state-model support-set train plot holdout score test lint fmt
+.PHONY: setup data verify predict prep submit state-model support-set train plot holdout signatures score test lint fmt
 
-ROUND ?= validation   # validation | final | holdout-<context> (see `make holdout`)
+# validation | final | holdout-<context> (see `make holdout`)
+ROUND ?= validation
 BASELINE ?= control
 DATA = data/$(ROUND)
 PRED ?= predictions/$(ROUND)/$(BASELINE)
-HOLDOUT ?= hepg2      # support-set context to score against locally
+# support-set context to score against locally
+HOLDOUT ?= hepg2
+# for BASELINE=transfer (see `make signatures`)
+SIGNATURES ?= models/signatures/all.npz
+# transfer: multiplier on the signature
+SCALE ?= 1.0
 STATE_REPO ?= arcinstitute/st-x-replogle-full
 STATE_RUN ?= k562_0.99
 MODEL_DIR ?= models/$(notdir $(STATE_REPO))/$(STATE_RUN)
-CKPT ?= final.ckpt  # checkpoint under $(MODEL_DIR)/checkpoints/
-MODE ?= direct  # direct: model output as-is | delta: control + model(target) - model(control)
-TTFT ?= 0       # test-time fine-tuning epochs on each context's controls before predicting it
-SPACE ?=        # override the run's predict.toml: counts | log1p
-TARGET_SUM ?=   # override the run's predict.toml: counts per cell fed to the model (0 = own depth)
+# checkpoint under $(MODEL_DIR)/checkpoints/
+CKPT ?= final.ckpt
+# direct: model output as-is | delta: control + model(target) - model(control)
+MODE ?= direct
+# test-time fine-tuning epochs on each context's controls before predicting it
+TTFT ?= 0
+# override the run's predict.toml: counts | log1p
+SPACE ?=
+# override the run's predict.toml: counts per cell fed to the model (0 = own depth)
+TARGET_SUM ?=
 
 # Training (Arc's support set: H1 2025 challenge data + Replogle K562/RPE1/Jurkat/HepG2)
 SUPPORT_SET ?= data/support_set
@@ -46,8 +57,9 @@ predict: ## Build $(PRED).h5ad with the STATE model in $(MODEL_DIR)
 		$(if $(strip $(SPACE)),--space $(strip $(SPACE))) \
 		$(if $(strip $(TARGET_SUM)),--target-sum $(strip $(TARGET_SUM)))
 else
-predict: ## Build $(PRED).h5ad with the chosen BASELINE
-	uv run scripts/predict.py $(BASELINE) --data $(DATA) -o $(PRED).h5ad
+predict: ## Build $(PRED).h5ad with the chosen BASELINE (control | knockdown | transfer)
+	uv run scripts/predict.py $(BASELINE) --data $(DATA) -o $(PRED).h5ad \
+		--signatures $(SIGNATURES) --scale $(SCALE)
 endif
 
 prep: ## Validate and package $(PRED).h5ad into $(PRED).vcc
@@ -61,6 +73,15 @@ submit: ## Upload $(PRED).vcc to the leaderboard (2 per day)
 # official scorer. `make holdout` -> `make predict ROUND=holdout-hepg2 ...` -> `make score ...`.
 holdout: ## Build data/holdout-$(HOLDOUT) from $(SUPPORT_SET)/$(HOLDOUT).h5
 	uv run scripts/make_holdout.py $(SUPPORT_SET)/$(HOLDOUT).h5 -o data/holdout-$(HOLDOUT)
+
+# Signatures for BASELINE=transfer: every support-set context (all.npz, for a submission),
+# or all but the one being scored (`make signatures EXCLUDE=hepg2` -> not-hepg2.npz).
+SUPPORT_CONTEXTS = competition_train $(basename $(REPLOGLE_FILES))
+EXCLUDE ?=
+signatures: ## Build $(SUPPORT_SET) perturbation signatures into models/signatures/
+	uv run scripts/build_signatures.py \
+		$(addsuffix .h5,$(addprefix $(SUPPORT_SET)/,$(filter-out $(EXCLUDE),$(SUPPORT_CONTEXTS)))) \
+		-o models/signatures/$(if $(EXCLUDE),not-$(EXCLUDE),all).npz
 
 score: ## Score $(PRED).h5ad against $(DATA)/real.h5ad with cell-eval2, on the leaderboard's scale
 	uv run scripts/score.py $(PRED).h5ad --data $(DATA)
