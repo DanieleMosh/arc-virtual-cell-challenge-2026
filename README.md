@@ -208,16 +208,19 @@ bundle exactly like a round's, its perturbed cells the reference.
 ```sh
 make holdout HOLDOUT=hepg2 SUPPORT_SET=data/support_set          # -> data/holdout-hepg2/{context_hepg2.h5ad,gene_names.csv,pert_counts.csv,real.h5ad}
 make predict ROUND=holdout-hepg2 BASELINE=control                # any predictor, unchanged
-make score   ROUND=holdout-hepg2 BASELINE=control                # cell-eval2 --preset vcc2026 -> predictions/holdout-hepg2/control.scores/
+make score   ROUND=holdout-hepg2 BASELINE=control                # cell-eval2, vcc2026 scale -> predictions/holdout-hepg2/control.scores/scored.csv
 ```
 
 `make holdout` samples up to 300 targets with >= 30 perturbed cells (the support-set contexts hold
 68 targets each, 40-100 cells apiece), up to 400 cells each, and up to
 18,400 controls (the challenge's numbers), converting the support set's log1p values back to
-integer counts. `make score` runs `cell-eval2 run --preset vcc2026` (installed by `make setup`)
-against `real.h5ad`; the six member scores it prints are on the leaderboard's scale — 0 is the
-context's mean-response baseline, 1 a replicate — so `control` should land well below 0 (it
-calls no DE genes) and nothing goes to the leaderboard without a positive local aggregate.
+integer counts. `make score` (`scripts/score.py`, cell-eval2 installed by `make setup`) builds
+the holdout's "real bundle" once — the scorer's own mean-response baseline and replicate
+anchor, `cell-eval2 baseline` + `prep-real-bundle` — then runs the prediction (with the
+bundle's controls appended, as the scorer requires) and scores it against that bundle. The
+`from_baseline` column is the leaderboard's scale: 0 is the mean-response baseline, 1 a
+replicate. `control` should land well below 0 (it calls no DE genes); nothing goes to the
+leaderboard without a positive local aggregate.
 HepG2 is the run's zero-shot holdout (`configs/support_set.toml`); use `HOLDOUT=jurkat` for
 a second opinion only with a model that did not train on Jurkat.
 
