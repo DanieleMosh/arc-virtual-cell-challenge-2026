@@ -62,15 +62,31 @@ ships no perturbed cells.
 
 | Baseline | What it does | Score |
 |---|---|---|
-| `control` | resampled controls, unperturbed — the scoring floor by construction | ~0 (not submitted) |
-| `knockdown` | `control` + target gene scaled to 20% (the CRISPRi on-target effect) | pending |
-| `state` | Arc's released STATE checkpoint applied to the same sampled cells (`make predict BASELINE=state`); the model's genes are overwritten with its output, the rest keep control counts | pending |
+| `control` | resampled controls, unperturbed | ~-0.30 (inferred, see below) |
+| `knockdown` | `control` + target gene scaled to 20% (the CRISPRi on-target effect) | **-0.3026** (entry `rxjggqgi5qLWzslKJphl`) |
+| `state` | Arc's released STATE checkpoint applied to the same sampled cells (`make predict BASELINE=state`); the model's genes take its output, the rest keep control counts | identical to `control` by construction — the checkpoint covers none of the 300 targets, see below |
 
 ```sh
 make predict BASELINE=control   # -> predictions/control.h5ad
 make prep BASELINE=control      # validate locally + package -> predictions/control.vcc
 make submit BASELINE=control    # upload and wait for the score (2 submissions/day)
 ```
+
+### How big a submission is
+
+The controls are ~32% dense, so *every* submission — control, knockdown, a trained model —
+is 360,000 x 18,533 at ~2.1e9 nonzeros: **15.5 GiB** as float32 CSR, 16.7 GB on disk.
+
+`make predict` streams that to the .h5ad one 400-cell block at a time
+(`vcc26.predict.write_prediction`), so it runs in a couple of GiB. It used to build the
+whole matrix in memory via `sp.vstack` + `ad.concat` and was SIGKILLed on an 18 GiB
+laptop — exit 137, no traceback.
+
+`vcc prep` does not stream: it reads the whole matrix and needs **~22 GiB** even on its
+cheapest no-copy path. So packaging and submitting need a bigger machine than predicting
+does, and 20+ GiB of free disk for the .h5ad and the .vcc side by side. The CLI's
+`vcc/sizing.py` is the authority on both numbers (and on the 4.75e9-nonzero hard cap,
+which we are well under).
 
 ## STATE
 
@@ -84,12 +100,78 @@ non-commercial State Model license — fine for personal participation; outputs 
 `make predict BASELINE=state` runs the model directly (`src/vcc26/state.py`) on the exact
 control cells `SampledSets` draws for every baseline: cells are rescaled to the model's
 raw-count training depth, forward-passed in windows of `cell_set_len`, rescaled back to
-each cell's library size, and merged over the model's genes. Targets outside the model's
-perturbation vocabulary fall back to its control one-hot, and the batch index is fixed
-to 0 (the contexts are not Replogle gem groups) — for the released checkpoints that is
-all 300 targets, so out of the box this predicts the model's unperturbed profile, which
-for an unseen 10x Flex context is close to its K562 training profile. The pipeline is
-the point: a self-trained run directory drops into `MODEL_DIR`.
+each cell's library size, and merged over the model's genes. The batch index is fixed to 0
+(the contexts are not Replogle gem groups).
+
+The released checkpoints cover none of the 300 challenge targets — their vocabulary is
+one-hot over Replogle genes — so `StateModel.predict` falls back to the control one-hot
+for all of them (what `state tx infer` does, and what `--mode delta` wants, since it
+subtracts that same prediction). `predict_state.py` reports how many targets that hit.
+Its output is still written over the model's genes: see *Scoring*, below, for why
+declining to write anything would be worse. The pipeline is the point: a self-trained run
+directory, with a perturbation representation that generalizes to unseen targets, drops
+into `MODEL_DIR`.
+
+## Scoring
+
+Measured, not assumed — from the scorer's own source
+([`ArcInstitute/cell-eval2`](https://github.com/ArcInstitute/cell-eval2), public) and from
+the `knockdown` submission on 2026-09-06.
+
+The overall score is the **unweighted mean of six metrics**, each normalized as
+`(u - b) / (r - b)` (`score.py`): **0 is the baseline, 1 the replicate ceiling.**
+
+Four of the six are differential-expression metrics, and they are scored on the genes the
+prediction *calls significant* — **with the target's own gene anti-joined out**
+(`metrics/direction.py`: "Scored set = {g : p_adj_pred(g) < alpha} INTERSECT {in_denom},
+with the target gene removed"; the on-target-excluded frame is what "ALL ELEVEN
+chance-corrected metrics read"). Declining to call a gene is not neutral: a null or zero
+predicted log2FC "stays in the denominator and counts as a miss", and at `n_pred = 0` the
+scored fidelity-yield form evaluates to **0.0**, deliberately — the source rejects the
+alternative because it "rewards an under-calling model for calling less".
+
+So a prediction that perturbs only the on-target gene has its entire signal deleted before
+scoring and then calls nothing, which is the worst case rather than a neutral one:
+
+| | |
+|---|---|
+| `knockdown` overall | **-0.3026**, rank 647 |
+| of which DE direction fidelity | **-1.7075** — 94% of the deficit |
+| the other five, summed | -0.108 |
+| overall with fidelity at baseline | -0.0180 |
+
+Verified locally on the validation controls: a `knockdown` block yields **zero**
+significant off-target genes, exactly as a control-vs-control null does, and the target
+gene's removal shrinks the library by only 0.002-0.02%. The model calls nothing, and
+nothing scores 0 against a baseline that calls something.
+
+**The lever this identifies:** producing a plausible set of off-target DE calls with
+better-than-chance direction is worth far more than getting the on-target gene right. The
+on-target gene is worth nothing at all in four of the six metrics.
+
+### Training
+
+The released checkpoints cannot represent the challenge targets (one-hot perturbation
+vocabulary). Arc's challenge recipe trains `state_sm` with **ESM-2 perturbation features**
+on the [support set](https://storage.googleapis.com/vcc_data_prod/datasets/state/competition_support_set.zip)
+(2025 H1 challenge data + Replogle K562/RPE1/Jurkat/HepG2; HepG2 is held out as the
+zero-shot validation cell type, `configs/support_set.toml`). It needs a CUDA GPU and ~40 GB
+of disk; `uv sync --extra state --extra train`.
+
+```sh
+make support-set SUPPORT_SET=data/support_set     # 8.7 GB download, ~29 GB unpacked
+export MLFLOW_TRACKING_URI=http://127.0.0.1:5002  # optional: Lightning MLflow logging
+make train RUN_NAME=state-sm--esm2-40k--s42       # -> models/runs/<RUN_NAME>/ (~hours on one GPU)
+make plot RUN_NAME=...                            # -> docs/training/<RUN_NAME>.png
+make predict BASELINE=state MODEL_DIR=models/runs/<RUN_NAME> SPACE=<counts|log1p>
+```
+
+`scripts/train_state.py` wraps `state tx train` with the recipe's overrides (extra Hydra
+overrides pass through, e.g. `TRAIN_ARGS="data.kwargs.num_workers=4"`); the run directory
+has the same layout as a released checkpoint, so it drops into `MODEL_DIR`. The support
+set is log1p-transformed (`SPACE=log1p`; the H1 file at its own depth, `TARGET_SUM=0`),
+and `make support-set` adds the `uns/log1p` marker the Replogle files lack, which
+cell-load requires to be consistent across files.
 
 ## What a submission looks like
 
@@ -113,7 +195,10 @@ upload (`--dry-run` to only validate).
 
 - Python 3.12, [uv](https://docs.astral.sh/uv/)-managed; minimal dependencies.
 - All changes land via PRs, squash-merged into `main`.
-- `make lint` (ruff check + format) must pass; CI enforces it on PRs.
+- `make lint` (ruff check + format) and `make test` must pass; CI enforces both on PRs.
+- `tests/test_pipeline.py` holds the invariants a submission depends on (the control
+  baseline is the sampled cells untouched; a baseline only changes what it claims to).
+  It builds its own synthetic bundle, so it needs no downloaded data.
 - Model code lives in `src/vcc26/`; one-off tooling in `scripts/`.
 
 ## Training data candidates
