@@ -15,9 +15,9 @@ import scipy.sparse as sp
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL
 from vcc26.bundle import Bundle
 from vcc26.holdout import HoldoutSpec, build
-from vcc26.scoring import with_controls
 from vcc26.predict import blocks, write_prediction
 from vcc26.sampling import SampledSets
+from vcc26.scoring import with_controls
 from vcc26.state import (
     from_model_space,
     gene_columns,
