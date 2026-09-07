@@ -140,7 +140,8 @@ Score every variant locally first (*Local scoring loop*).
 ### Training
 
 The released checkpoints cannot represent the challenge targets (one-hot perturbation
-vocabulary). Arc's challenge recipe trains `state_sm` with **ESM-2 perturbation features**
+vocabulary). Arc's challenge recipe (its training Colab) trains `model=state` — 512-cell
+sets, hidden 768, an 8-layer backbone — with **ESM-2 perturbation features**
 on the [support set](https://storage.googleapis.com/vcc_data_prod/datasets/state/competition_support_set.zip)
 (2025 H1 challenge data + Replogle K562/RPE1/Jurkat/HepG2; HepG2 is held out as the
 zero-shot validation cell type, `configs/support_set.toml`). It needs a CUDA GPU and ~40 GB
@@ -149,13 +150,14 @@ of disk; `uv sync --extra state --extra train`.
 ```sh
 make support-set SUPPORT_SET=data/support_set     # 8.7 GB download, ~29 GB unpacked
 export MLFLOW_TRACKING_URI=http://127.0.0.1:5002  # optional: Lightning MLflow logging
-make train RUN_NAME=state-sm--esm2-40k--s42       # -> models/runs/<RUN_NAME>/ (~hours on one GPU)
+make train MODEL=state                            # -> models/runs/state--esm2-40k--s42/ (~hours on one GPU)
 make plot RUN_NAME=...                            # -> docs/training/<RUN_NAME>.png
 make predict BASELINE=state MODEL_DIR=models/runs/<RUN_NAME> TTFT=1   # space from predict.toml
 ```
 
 `scripts/train_state.py` wraps `state tx train` with the recipe's overrides (extra Hydra
-overrides pass through, e.g. `TRAIN_ARGS="data.kwargs.num_workers=4"`); the run directory
+overrides pass through, e.g. `TRAIN_ARGS="training.batch_size=8"` if 512-cell sets do not
+fit the GPU; `MODEL=state_sm` is the paper's small variant our first run used); the run directory
 has the same layout as a released checkpoint, so it drops into `MODEL_DIR`, plus a
 `predict.toml` saying the support set is log1p-transformed at each cell's own depth.
 `make support-set` adds the `uns/log1p` marker the Replogle files lack, which
