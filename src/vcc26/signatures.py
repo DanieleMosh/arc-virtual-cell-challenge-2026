@@ -47,6 +47,16 @@ class FileMeans:
     def delta(self) -> np.ndarray:
         return self.mean - self.control_mean[None, :]
 
+    def without(self, targets: set[str]) -> "FileMeans":
+        keep = [i for i, t in enumerate(self.targets) if t not in targets]
+        return FileMeans(
+            self.genes,
+            [self.targets[i] for i in keep],
+            self.mean[keep],
+            self.n_cells[keep],
+            self.control_mean,
+        )
+
 
 def file_means(path: Path | str, chunk: int = 5000) -> FileMeans:
     """Stream a support-set file in row chunks; never holds more than `chunk` cells."""
