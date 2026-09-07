@@ -15,6 +15,7 @@ import scipy.sparse as sp
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL
 from vcc26.bundle import Bundle
 from vcc26.holdout import HoldoutSpec, build
+from vcc26.scoring import with_controls
 from vcc26.predict import blocks, write_prediction
 from vcc26.sampling import SampledSets
 from vcc26.state import (
@@ -159,6 +160,12 @@ def check_holdout_splits_a_context(bundle: Bundle, tmp: Path) -> None:
     assert np.array_equal(real[controls.obs_names].X.toarray(), x), "controls differ in reference"
     matched = real.obs_names.map(lambda n: int(n[1:]))
     assert np.array_equal(real.X.toarray(), counts[matched]), "expm1 round trip"
+
+    pred = predict(held, "control", tmp)
+    scored = ad.read_h5ad(with_controls(tmp / "control.h5ad", held, tmp / "scored.h5ad"))
+    assert scored.n_obs == pred.n_obs + 20 and scored.obs_names.is_unique, "controls appended"
+    assert scored.obs["target_gene"].value_counts()["non-targeting"] == 20, "control label"
+    assert list(scored.var_names) == GENES, "gene axis kept"
 
 
 def check_model_space_round_trip(bundle: Bundle, tmp: Path) -> None:

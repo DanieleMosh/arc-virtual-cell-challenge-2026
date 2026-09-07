@@ -62,10 +62,8 @@ submit: ## Upload $(PRED).vcc to the leaderboard (2 per day)
 holdout: ## Build data/holdout-$(HOLDOUT) from $(SUPPORT_SET)/$(HOLDOUT).h5
 	uv run scripts/make_holdout.py $(SUPPORT_SET)/$(HOLDOUT).h5 -o data/holdout-$(HOLDOUT)
 
-score: ## Score $(PRED).h5ad against $(DATA)/real.h5ad with cell-eval2 (vcc2026 preset)
-	cell-eval2 run -ap $(PRED).h5ad -ar $(DATA)/real.h5ad --preset vcc2026 \
-		--pert-col target_gene --control non-targeting --input-type counts -o $(PRED).scores
-	uv run scripts/show_scores.py $(PRED).scores
+score: ## Score $(PRED).h5ad against $(DATA)/real.h5ad with cell-eval2, on the leaderboard's scale
+	uv run scripts/score.py $(PRED).h5ad --data $(DATA)
 
 state-model: ## Download the STATE checkpoint into $(MODEL_DIR)
 	uv run --extra state scripts/download_state.py --repo $(STATE_REPO) --run $(STATE_RUN)
