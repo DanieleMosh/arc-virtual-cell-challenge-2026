@@ -85,10 +85,8 @@ signatures: ## Build $(SUPPORT_SET) perturbation signatures into models/signatur
 		$(addsuffix .h5,$(addprefix $(SUPPORT_SET)/,$(filter-out $(EXCLUDE),$(SUPPORT_CONTEXTS)))) \
 		-o models/signatures/$(if $(EXCLUDE),not-$(EXCLUDE),all).npz
 
-score: ## Score $(PRED).h5ad against $(DATA)/real.h5ad with cell-eval2 (vcc2026 preset)
-	cell-eval2 run -ap $(PRED).h5ad -ar $(DATA)/real.h5ad --preset vcc2026 \
-		--pert-col target_gene --control non-targeting --input-type counts -o $(PRED).scores
-	uv run scripts/show_scores.py $(PRED).scores
+score: ## Score $(PRED).h5ad against $(DATA)/real.h5ad with cell-eval2, on the leaderboard's scale
+	uv run scripts/score.py $(PRED).h5ad --data $(DATA)
 
 state-model: ## Download the STATE checkpoint into $(MODEL_DIR)
 	uv run --extra state scripts/download_state.py --repo $(STATE_REPO) --run $(STATE_RUN)
