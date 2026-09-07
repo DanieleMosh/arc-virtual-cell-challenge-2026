@@ -65,9 +65,14 @@ def score(pred: Path, data: Path, out: Path) -> pd.DataFrame:
     scale = real_bundle(data)
     scored = with_controls(pred, Bundle.load(data), out / "pred+controls.h5ad")
     run("run", "-ap", scored, "-ar", data / "real.h5ad", *PRESET, *COUNTS, "-o", out / "run")
-    aggs = sorted((out / "run").glob("*agg*.csv"))
-    if len(aggs) != 1:
-        raise SystemExit(f"expected one agg csv under {out / 'run'}, found {aggs}")
-    run("score", "--user-agg", aggs[0], "--real-bundle", scale, "-o", out / "scored.csv")
+    run(
+        "score",
+        "--user-agg",
+        out / "run" / "agg_results.csv",
+        "--real-bundle",
+        scale,
+        "-o",
+        out / "scored.csv",
+    )
     scored.unlink()
     return pd.read_csv(out / "scored.csv")
