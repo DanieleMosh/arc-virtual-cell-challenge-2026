@@ -18,7 +18,16 @@ from vcc26.holdout import HoldoutSpec, build
 from vcc26.predict import blocks, write_prediction
 from vcc26.sampling import SampledSets
 from vcc26.scoring import with_controls
-from vcc26.state import gene_columns, merge_counts
+from vcc26.state import (
+    from_model_space,
+    gene_columns,
+    library_size,
+    merge_counts,
+    read_predict_toml,
+    to_counts,
+    to_model_space,
+    write_predict_toml,
+)
 
 GENES = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"]
 PERTS = {"BBB": 5, "DDD": 4, "ZZZ": 3}  # ZZZ is off the gene axis on purpose
@@ -159,11 +168,35 @@ def check_holdout_splits_a_context(bundle: Bundle, tmp: Path) -> None:
     assert list(scored.var_names) == GENES, "gene axis kept"
 
 
+def check_model_space_round_trip(bundle: Bundle, tmp: Path) -> None:
+    """Counts -> model space -> counts is the identity in both spaces, and predict.toml holds."""
+    controls = sp.csr_matrix(bundle.load_controls(bundle.contexts[0]).X)[:8]
+    cols = gene_columns([GENES[4], GENES[0], GENES[2], "NOT_ON_THE_AXIS"], bundle.genes)
+    present = cols[cols >= 0]
+    for space in ("counts", "log1p"):
+        x = to_model_space(controls, cols, 0, space)
+        assert x.shape == (8, 4) and (x[:, 3] == 0).all(), f"model-space shape in {space}"
+        back = to_counts(from_model_space(x, space)[:, cols >= 0], library_size(controls, cols))
+        assert np.array_equal(back, controls[:, present].toarray()), f"round trip in {space}"
+    scaled = to_model_space(controls, cols, 100, "counts")
+    assert np.allclose(scaled.sum(1), 100), "target_sum rescaling"
+    assert from_model_space(np.array([[20.0, -1.0]]), "log1p").tolist() == [
+        [float(np.expm1(14.0)), 0.0]
+    ], "log1p output is clipped to [0, 14] before expm1"
+
+    run = tmp / "run"
+    run.mkdir()
+    assert read_predict_toml(run) == ("counts", 1300.0), "released-checkpoint defaults"
+    write_predict_toml(run, "log1p", 0)
+    assert read_predict_toml(run) == ("log1p", 0.0), "predict.toml round trip"
+
+
 CHECKS = (
     check_control_is_identity,
     check_knockdown_touches_only_the_target,
     check_merge_counts_places_columns,
     check_holdout_splits_a_context,
+    check_model_space_round_trip,
 )
 
 

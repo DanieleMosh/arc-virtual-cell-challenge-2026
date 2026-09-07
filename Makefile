@@ -8,9 +8,11 @@ HOLDOUT ?= hepg2      # support-set context to score against locally
 STATE_REPO ?= arcinstitute/st-x-replogle-full
 STATE_RUN ?= k562_0.99
 MODEL_DIR ?= models/$(notdir $(STATE_REPO))/$(STATE_RUN)
-SPACE ?= counts   # expression space of the model in MODEL_DIR: counts | log1p
-TARGET_SUM ?= 1300  # counts per cell fed to the model; 0 keeps each cell's depth
+CKPT ?= final.ckpt  # checkpoint under $(MODEL_DIR)/checkpoints/
 MODE ?= direct  # direct: model output as-is | delta: control + model(target) - model(control)
+TTFT ?= 0       # test-time fine-tuning epochs on each context's controls before predicting it
+SPACE ?=        # override the run's predict.toml: counts | log1p
+TARGET_SUM ?=   # override the run's predict.toml: counts per cell fed to the model (0 = own depth)
 
 # Training (Arc's support set: H1 2025 challenge data + Replogle K562/RPE1/Jurkat/HepG2)
 SUPPORT_SET ?= data/support_set
@@ -40,7 +42,9 @@ verify: ## Sanity-check the downloaded bundle
 ifeq ($(BASELINE),state)
 predict: ## Build $(PRED).h5ad with the STATE model in $(MODEL_DIR)
 	uv run --extra state scripts/predict_state.py --data $(DATA) --model-dir $(MODEL_DIR) \
-		--space $(SPACE) --target-sum $(TARGET_SUM) --mode $(MODE) -o $(PRED).h5ad
+		--checkpoint $(CKPT) --mode $(MODE) --ttft $(TTFT) -o $(PRED).h5ad \
+		$(if $(strip $(SPACE)),--space $(strip $(SPACE))) \
+		$(if $(strip $(TARGET_SUM)),--target-sum $(strip $(TARGET_SUM)))
 else
 predict: ## Build $(PRED).h5ad with the chosen BASELINE
 	uv run scripts/predict.py $(BASELINE) --data $(DATA) -o $(PRED).h5ad
