@@ -77,13 +77,17 @@ holdout: ## Build data/holdout-$(HOLDOUT) from $(SUPPORT_SET)/$(HOLDOUT).h5
 	uv run scripts/make_holdout.py $(SUPPORT_SET)/$(HOLDOUT).h5 -o data/holdout-$(HOLDOUT)
 
 # Signatures for BASELINE=transfer: every support-set context (all.npz, for a submission),
-# or all but the one being scored (`make signatures EXCLUDE=hepg2` -> not-hepg2.npz).
+# or all but the one being scored (`make signatures EXCLUDE=hepg2` -> not-hepg2.npz), or
+# additionally without that holdout's targets (UNSEEN=1 -> not-hepg2-unseen.npz), which is
+# the round's situation: 17 of the 300 validation targets occur in the support set.
 SUPPORT_CONTEXTS = competition_train $(basename $(REPLOGLE_FILES))
 EXCLUDE ?=
+UNSEEN ?=
 signatures: ## Build $(SUPPORT_SET) perturbation signatures into models/signatures/
 	uv run scripts/build_signatures.py \
 		$(addsuffix .h5,$(addprefix $(SUPPORT_SET)/,$(filter-out $(EXCLUDE),$(SUPPORT_CONTEXTS)))) \
-		-o models/signatures/$(if $(EXCLUDE),not-$(EXCLUDE),all).npz
+		$(if $(UNSEEN),--drop-targets data/holdout-$(EXCLUDE)/pert_counts.csv) \
+		-o models/signatures/$(if $(EXCLUDE),not-$(EXCLUDE)$(if $(UNSEEN),-unseen),all).npz
 
 score: ## Score $(PRED).h5ad against $(DATA)/real.h5ad with cell-eval2, on the leaderboard's scale
 	uv run scripts/score.py $(PRED).h5ad --data $(DATA)
