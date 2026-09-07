@@ -112,6 +112,30 @@ declining to write anything would be worse. The pipeline is the point: a self-tr
 directory, with a perturbation representation that generalizes to unseen targets, drops
 into `MODEL_DIR`.
 
+### Training
+
+The released checkpoints cannot represent the challenge targets (one-hot perturbation
+vocabulary). Arc's challenge recipe trains `state_sm` with **ESM-2 perturbation features**
+on the [support set](https://storage.googleapis.com/vcc_data_prod/datasets/state/competition_support_set.zip)
+(2025 H1 challenge data + Replogle K562/RPE1/Jurkat/HepG2; HepG2 is held out as the
+zero-shot validation cell type, `configs/support_set.toml`). It needs a CUDA GPU and ~40 GB
+of disk; `uv sync --extra state --extra train`.
+
+```sh
+make support-set SUPPORT_SET=data/support_set     # 8.7 GB download, ~29 GB unpacked
+export MLFLOW_TRACKING_URI=http://127.0.0.1:5002  # optional: Lightning MLflow logging
+make train RUN_NAME=state-sm--esm2-40k--s42       # -> models/runs/<RUN_NAME>/ (~hours on one GPU)
+make plot RUN_NAME=...                            # -> docs/training/<RUN_NAME>.png
+make predict BASELINE=state MODEL_DIR=models/runs/<RUN_NAME> SPACE=<counts|log1p>
+```
+
+`scripts/train_state.py` wraps `state tx train` with the recipe's overrides (extra Hydra
+overrides pass through, e.g. `TRAIN_ARGS="data.kwargs.num_workers=4"`); the run directory
+has the same layout as a released checkpoint, so it drops into `MODEL_DIR`. The support
+set is log1p-transformed (`SPACE=log1p`; the H1 file at its own depth, `TARGET_SUM=0`),
+and `make support-set` adds the `uns/log1p` marker the Replogle files lack, which
+cell-load requires to be consistent across files.
+
 ## Scoring
 
 Measured, not assumed — from the scorer's own source
@@ -149,29 +173,27 @@ nothing scores 0 against a baseline that calls something.
 better-than-chance direction is worth far more than getting the on-target gene right. The
 on-target gene is worth nothing at all in four of the six metrics.
 
-### Training
+## Local scoring loop
 
-The released checkpoints cannot represent the challenge targets (one-hot perturbation
-vocabulary). Arc's challenge recipe trains `state_sm` with **ESM-2 perturbation features**
-on the [support set](https://storage.googleapis.com/vcc_data_prod/datasets/state/competition_support_set.zip)
-(2025 H1 challenge data + Replogle K562/RPE1/Jurkat/HepG2; HepG2 is held out as the
-zero-shot validation cell type, `configs/support_set.toml`). It needs a CUDA GPU and ~40 GB
-of disk; `uv sync --extra state --extra train`.
+Leaderboard slots are two a day, and `val_loss` (an energy distance on the HepG2 holdout) says
+nothing about the competition metric. So every candidate is scored locally first, with the
+official scorer, on a support-set context the model never saw: its control cells become a
+bundle exactly like a round's, its perturbed cells the reference.
 
 ```sh
-make support-set SUPPORT_SET=data/support_set     # 8.7 GB download, ~29 GB unpacked
-export MLFLOW_TRACKING_URI=http://127.0.0.1:5002  # optional: Lightning MLflow logging
-make train RUN_NAME=state-sm--esm2-40k--s42       # -> models/runs/<RUN_NAME>/ (~hours on one GPU)
-make plot RUN_NAME=...                            # -> docs/training/<RUN_NAME>.png
-make predict BASELINE=state MODEL_DIR=models/runs/<RUN_NAME> SPACE=<counts|log1p>
+make holdout HOLDOUT=hepg2 SUPPORT_SET=data/support_set          # -> data/holdout-hepg2/{context_hepg2.h5ad,gene_names.csv,pert_counts.csv,real.h5ad}
+make predict ROUND=holdout-hepg2 BASELINE=control                # any predictor, unchanged
+make score   ROUND=holdout-hepg2 BASELINE=control                # cell-eval2 --preset vcc2026 -> predictions/holdout-hepg2/control.scores/
 ```
 
-`scripts/train_state.py` wraps `state tx train` with the recipe's overrides (extra Hydra
-overrides pass through, e.g. `TRAIN_ARGS="data.kwargs.num_workers=4"`); the run directory
-has the same layout as a released checkpoint, so it drops into `MODEL_DIR`. The support
-set is log1p-transformed (`SPACE=log1p`; the H1 file at its own depth, `TARGET_SUM=0`),
-and `make support-set` adds the `uns/log1p` marker the Replogle files lack, which
-cell-load requires to be consistent across files.
+`make holdout` samples 300 targets with >= 100 perturbed cells, up to 400 cells each, and up to
+18,400 controls (the challenge's numbers), converting the support set's log1p values back to
+integer counts. `make score` runs `cell-eval2 run --preset vcc2026` (installed by `make setup`)
+against `real.h5ad`; the six member scores it prints are on the leaderboard's scale — 0 is the
+context's mean-response baseline, 1 a replicate — so `control` should land well below 0 (it
+calls no DE genes) and nothing goes to the leaderboard without a positive local aggregate.
+HepG2 is the run's zero-shot holdout (`configs/support_set.toml`); use `HOLDOUT=jurkat` for
+a second opinion only with a model that did not train on Jurkat.
 
 ## What a submission looks like
 
