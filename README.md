@@ -98,19 +98,32 @@ self-trained run directory drops in the same way. The weights are under Arc's
 non-commercial State Model license — fine for personal participation; outputs are unrestricted.
 
 `make predict BASELINE=state` runs the model directly (`src/vcc26/state.py`) on the exact
-control cells `SampledSets` draws for every baseline: cells are rescaled to the model's
-raw-count training depth, forward-passed in windows of `cell_set_len`, rescaled back to
-each cell's library size, and merged over the model's genes. The batch index is fixed to 0
-(the contexts are not Replogle gem groups).
+control cells `SampledSets` draws for every baseline: cells go to the run's expression
+space (`predict.toml` in the run directory, written by `make train`: log1p at each cell's
+own depth for the support-set runs; the released checkpoints have none and are raw counts
+at 1300 per cell — `SPACE=`/`TARGET_SUM=` override), are forward-passed in windows of
+`cell_set_len`, clipped to [0, 14] in log space, rescaled back to each cell's library
+size, and merged over the model's genes. `CKPT=` picks the checkpoint (`final.ckpt`,
+`step=20000.ckpt`, ...).
 
-The released checkpoints cover none of the 300 challenge targets — their vocabulary is
-one-hot over Replogle genes — so `StateModel.predict` falls back to the control one-hot
-for all of them (what `state tx infer` does, and what `--mode delta` wants, since it
-subtracts that same prediction). `predict_state.py` reports how many targets that hit.
-Its output is still written over the model's genes: see *Scoring*, below, for why
-declining to write anything would be worse. The pipeline is the point: a self-trained run
-directory, with a perturbation representation that generalizes to unseen targets, drops
-into `MODEL_DIR`.
+Every target must be in the model's perturbation vocabulary; the run prints
+`targets covered: N/300` and refuses otherwise (`--allow-missing` falls back to the
+control embedding, i.e. an unperturbed prediction — all the released checkpoints can do,
+their vocabulary being one-hot over Replogle genes).
+
+Two knobs address the failure a zero-shot context exposes — the decoder cannot reconstruct
+a cell line it never saw, so the raw output carries a reconstruction offset (thousands of
+spurious DE genes shared by every target) on top of the perturbation effect:
+
+- `TTFT=<epochs>` — Arc's test-time fine-tuning: before predicting a context, tune the
+  model on that context's control cells (controls → controls under the control embedding,
+  lr 1e-5), then restore the weights for the next context. This teaches the decoder the
+  new context; the perturbation effect rides on top.
+- `MODE=delta` — keep the control cell and add only `model(x, target) − model(x, control)`
+  in model space, so the offset cancels. Without TTFT what survives is close to nothing
+  (a silent prediction, see *Scoring*); with it, a second opinion on the direct output.
+
+Score every variant locally first (*Local scoring loop*).
 
 ### Training
 
@@ -126,14 +139,14 @@ make support-set SUPPORT_SET=data/support_set     # 8.7 GB download, ~29 GB unpa
 export MLFLOW_TRACKING_URI=http://127.0.0.1:5002  # optional: Lightning MLflow logging
 make train RUN_NAME=state-sm--esm2-40k--s42       # -> models/runs/<RUN_NAME>/ (~hours on one GPU)
 make plot RUN_NAME=...                            # -> docs/training/<RUN_NAME>.png
-make predict BASELINE=state MODEL_DIR=models/runs/<RUN_NAME> SPACE=<counts|log1p>
+make predict BASELINE=state MODEL_DIR=models/runs/<RUN_NAME> TTFT=1   # space from predict.toml
 ```
 
 `scripts/train_state.py` wraps `state tx train` with the recipe's overrides (extra Hydra
 overrides pass through, e.g. `TRAIN_ARGS="data.kwargs.num_workers=4"`); the run directory
-has the same layout as a released checkpoint, so it drops into `MODEL_DIR`. The support
-set is log1p-transformed (`SPACE=log1p`; the H1 file at its own depth, `TARGET_SUM=0`),
-and `make support-set` adds the `uns/log1p` marker the Replogle files lack, which
+has the same layout as a released checkpoint, so it drops into `MODEL_DIR`, plus a
+`predict.toml` saying the support set is log1p-transformed at each cell's own depth.
+`make support-set` adds the `uns/log1p` marker the Replogle files lack, which
 cell-load requires to be consistent across files.
 
 ## Scoring

@@ -72,9 +72,13 @@ def main() -> None:
     from state._cli import run_tx_train
 
     from vcc26 import ramfetch
+    from vcc26.state import write_predict_toml
 
     support_set, output_dir = args.support_set.resolve(), args.output_dir.resolve()
-    toml = resolve_toml(support_set, output_dir / args.name)
+    run_dir = output_dir / args.name
+    toml = resolve_toml(support_set, run_dir)
+    # The support set is log1p of raw counts at each cell's own depth; tell `predict` so.
+    write_predict_toml(run_dir, space="log1p", target_sum=0)
     overrides = recipe(support_set, toml, output_dir, args.name, args.max_steps) + args.overrides
     if uri := os.environ.get("MLFLOW_TRACKING_URI"):
         track_in_mlflow(args.experiment, args.name, uri)
