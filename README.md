@@ -199,7 +199,8 @@ make predict ROUND=holdout-hepg2 BASELINE=control                # any predictor
 make score   ROUND=holdout-hepg2 BASELINE=control                # cell-eval2 --preset vcc2026 -> predictions/holdout-hepg2/control.scores/
 ```
 
-`make holdout` samples 300 targets with >= 100 perturbed cells, up to 400 cells each, and up to
+`make holdout` samples up to 300 targets with >= 30 perturbed cells (the support-set contexts hold
+68 targets each, 40-100 cells apiece), up to 400 cells each, and up to
 18,400 controls (the challenge's numbers), converting the support set's log1p values back to
 integer counts. `make score` runs `cell-eval2 run --preset vcc2026` (installed by `make setup`)
 against `real.h5ad`; the six member scores it prints are on the leaderboard's scale — 0 is the
