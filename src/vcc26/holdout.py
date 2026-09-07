@@ -25,7 +25,9 @@ PERT_COL = "target_gene"
 class HoldoutSpec:
     n_targets: int = 300
     n_cells: int = 400  # reference cells per target, and cells to predict per target
-    min_cells: int = 30  # a target needs this many perturbed cells to be scorable (the support-set contexts have 68 targets, median ~40-100 cells)
+    # Perturbed cells a target needs to be scorable; the support-set contexts are small
+    # (68 targets each, 40-100 cells apiece).
+    min_cells: int = 30
     n_controls: int = 18_400
     seed: int = 0
 
