@@ -220,9 +220,10 @@ integer counts. `make score` (`scripts/score.py`, cell-eval2 installed by `make 
 the holdout's "real bundle" once — the scorer's own mean-response baseline and replicate
 anchor, `cell-eval2 baseline` + `prep-real-bundle` — then runs the prediction (with the
 bundle's controls appended, as the scorer requires) and scores it against that bundle. The
-`from_baseline` column is the leaderboard's scale: 0 is the mean-response baseline, 1 a
-replicate. `control` should land well below 0 (it calls no DE genes); nothing goes to the
-leaderboard without a positive local aggregate.
+`from_replicate` column is the leaderboard's scale: 0 is the mean-response baseline, 1 a
+replicate. (Against a real bundle cell-eval2 nulls `from_baseline`'s `avg_score` on purpose;
+`from_replicate` is the enrolled one.) `control` should land well below 0 (it calls no DE
+genes); nothing goes to the leaderboard without a positive local aggregate.
 HepG2 is the run's zero-shot holdout (`configs/support_set.toml`); use `HOLDOUT=jurkat` for
 a second opinion only with a model that did not train on Jurkat.
 
