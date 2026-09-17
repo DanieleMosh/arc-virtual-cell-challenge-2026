@@ -81,7 +81,10 @@ the files (= cell lines) that perturbed it with weights capped at 500 cells, plu
 generic response (mean over all targets): `models/signatures/all.npz`. `EXCLUDE=hepg2`
 leaves a context out so that `make score ROUND=holdout-hepg2 BASELINE=transfer
 SIGNATURES=models/signatures/not-hepg2.npz` is honest. `SCALE=` shrinks or stretches the
-signature. This is the pseudobulk-and-residual recipe the 2025 top three converged on,
+signature. The signature is applied as per-gene rate factors through the count model
+(`src/vcc26/counts.py`): the sampled cells keep their own counts, decreases are thinned and
+increases added as Poisson counts, so the prediction keeps real count noise — rounding a
+shifted profile instead invents or erases DE genes on the sparse majority of the axis. This is the pseudobulk-and-residual recipe the 2025 top three converged on,
 and the yardstick every STATE variant has to beat under the 2026 scorer.
 
 ### How big a submission is

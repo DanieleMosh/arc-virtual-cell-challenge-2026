@@ -35,7 +35,7 @@ def main() -> None:
             f"{args.signatures}: {len(signatures.targets)} targets; "
             f"{known}/{len(bundle.perts)} bundle targets covered, the rest get the generic response"
         )
-        perturb = transfer(signatures, bundle.genes, args.scale)
+        perturb = transfer(signatures, bundle.genes, args.scale, seed=args.seed)
     else:
         perturb = BASELINES[args.baseline]
     stream = blocks(bundle, perturb, seed=args.seed)

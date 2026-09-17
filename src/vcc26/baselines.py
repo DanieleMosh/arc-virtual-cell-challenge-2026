@@ -3,7 +3,8 @@
 import numpy as np
 import scipy.sparse as sp
 
-from vcc26.signatures import TARGET_SUM, Signatures
+from vcc26.counts import rates, resample
+from vcc26.signatures import Signatures
 from vcc26.state import gene_columns
 
 # Target genes were selected for >80% on-target knockdown, so ~20% of the transcript remains.
@@ -26,25 +27,25 @@ def knockdown(x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
     return x.tocsr()
 
 
-def transfer(signatures: Signatures, genes: list[str], scale: float = 1.0):
+def transfer(signatures: Signatures, genes: list[str], scale: float = 1.0, seed: int = 0):
     """Cross-context signature transfer: the target's mean log-fold response, on each cell.
 
-    Every sampled control cell is moved by the target's signature in log1p(CP10k) space —
-    the mean response of that knockdown across the training contexts (the generic CRISPRi
-    response for targets none of them perturbed) — then returned to its own library size
-    as integer counts. Genes the signatures do not cover keep their control counts.
+    The target's signature — the mean response of that knockdown across the training
+    contexts, or the generic CRISPRi response for targets none of them perturbed — is read
+    as a per-gene rate factor `exp(scale * delta)` and applied to the sampled control
+    cells with the count model (`vcc26.counts`), which keeps their noise and library size.
+    A delta of mean log1p values never exceeds the log fold change behind it, so this errs
+    on the small side. Genes the signatures do not cover keep their control counts.
     """
     cols = gene_columns(signatures.genes, genes)
     present = cols >= 0
+    rng = np.random.default_rng(seed)
 
     def perturb(x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
         target = genes[gene_idx] if gene_idx is not None else None
-        delta = np.zeros(len(genes), dtype=np.float32)
+        delta = np.zeros(len(genes))
         delta[cols[present]] = signatures.delta_for(target)[present]
-        library = np.maximum(np.asarray(x.sum(1)).ravel(), 1.0)[:, None]
-        z = np.log1p(x.toarray() * (TARGET_SUM / library)) + scale * delta
-        y = np.expm1(z.clip(0)) * (library / TARGET_SUM)
-        return sp.csr_matrix(np.rint(y).astype(np.float32))
+        return resample(x, rates(delta, scale), rng)
 
     return perturb
 
