@@ -30,6 +30,7 @@ from vcc26.features import table_features
 from vcc26.holdout import HoldoutSpec, build
 from vcc26.model import DeltaMLP, masked_pearson
 from vcc26.predict import blocks, write_prediction
+from vcc26.predictor import predictor
 from vcc26.pseudobulk import Pseudobulk, PseudobulkTable, from_h5
 from vcc26.sampling import SampledSets
 from vcc26.scoring import with_controls
@@ -257,16 +258,18 @@ def check_pseudobulk_table_holds_fold_changes(bundle: Bundle, tmp: Path) -> None
     assert np.allclose(loaded.lfc(), lfc) and loaded.mask().all(), "npz round trip"
 
 
-def planted_table(n_targets: int = 60, n_genes: int = 40, n_features: int = 4):
+def planted_table(n_targets: int = 60, genes: list[str] | None = None, n_features: int = 4):
     """A table whose responses are a shared generic plus a residual linear in the features.
 
     Returns (table, esm names, esm features); two contexts see every target, with
     different generics and control levels, so the residual is the only target-specific part.
     """
     rng = np.random.default_rng(9)
-    genes = [f"G{i}" for i in range(n_genes)]
-    # The first ten targets are genes on the axis (their own column must be masked out).
-    targets = genes[:10] + [f"T{i}" for i in range(10, n_targets)]
+    genes = genes or [f"G{i}" for i in range(40)]
+    n_genes = len(genes)
+    # The first (up to) ten targets are genes on the axis: their own column must be masked out.
+    on_axis = genes[:10]
+    targets = on_axis + [f"T{i}" for i in range(len(on_axis), n_targets)]
     esm = rng.normal(size=(n_targets, n_features)).astype(np.float32)
     residual = esm @ rng.normal(0, 0.3, size=(n_features, n_genes))
     parts = []
@@ -320,9 +323,9 @@ def check_residual_pearson_ranks_predictors(bundle: Bundle, tmp: Path) -> None:
     assert seen > 0.8, f"signature of a seen target scores {seen}"
 
 
-def planted_files(tmp: Path) -> tuple[Path, Path]:
+def planted_files(tmp: Path, genes: list[str] | None = None) -> tuple[Path, Path]:
     """The planted table and its target features, on disk as training reads them."""
-    table, names, esm = planted_table()
+    table, names, esm = planted_table(genes=genes)
     table.save(tmp / "planted.npz")
     torch.save({n: torch.from_numpy(v) for n, v in zip(names, esm, strict=True)}, tmp / "esm.pt")
     return tmp / "planted.npz", tmp / "esm.pt"
@@ -388,7 +391,8 @@ def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
     assert pearson > 0.8, f"val_pearson {pearson} on unseen targets of a learnable table"
 
     run = tmp / "runs" / "planted"
-    for name in ("genes.txt", "generic.npy", "features.npz", "run.toml", "checkpoints/best.ckpt"):
+    artifacts = ("genes.txt", "generic.npy", "features.npz", "run.toml")
+    for name in (*artifacts, "checkpoints/best.ckpt", "checkpoints/final.ckpt"):
         assert (run / name).exists(), f"run directory lacks {name}"
     assert (run / "genes.txt").read_text().split() == data.genes, "gene axis"
     metrics = pd.read_csv(run / "version_0" / "metrics.csv")
@@ -403,6 +407,37 @@ def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
             reloaded(batch) + batch["offset"], batch["y"] + batch["offset"], batch["mask"]
         ).mean()
     assert score > 0.8, f"reloaded checkpoint scores {float(score)}"
+
+
+def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -> None:
+    """A run directory becomes a `Perturb`: counts out, seeded, and silent when the model is."""
+    table_path, esm_path = planted_files(tmp, genes=bundle.genes)
+    data = PseudobulkDataModule(table_path, esm_path, fold=None, batch_size=32)
+    model = DeltaMLP(4, len(bundle.genes), hidden=16, rank=4, dropout=0.0)
+    fit(model, data, tmp / "runs", "axis", max_steps=20)
+    run = tmp / "runs" / "axis"
+    controls = sp.csr_matrix(bundle.load_controls("A").X)
+
+    out = predictor(run, bundle.genes, seed=SEED)(controls, 1)
+    y = out.toarray()
+    assert y.shape == controls.shape and np.array_equal(y, np.rint(y)) and y.min() >= 0, "counts"
+    again = predictor(run, bundle.genes, seed=SEED)(controls, 1)
+    assert abs(out - again).nnz == 0, "same seed, different cells"
+    knocked = y[:, 1].sum() / controls[:, 1].sum()
+    assert 0.05 < knocked < 0.4, f"target gene at {knocked:.2f} of control, expected ~0.2"
+    measured = predictor(run, bundle.genes, measured=PseudobulkTable.load(table_path), seed=SEED)
+    assert measured(controls, 1).shape == controls.shape, "measured responses"
+
+    # A model that predicts nothing, over a zero generic: only the target's own gene moves.
+    assert not (run / "checkpoints" / "best.ckpt").exists(), "best.ckpt without validation"
+    ckpt = torch.load(run / "checkpoints" / "final.ckpt", weights_only=False)
+    ckpt["state_dict"] = {k: torch.zeros_like(v) for k, v in ckpt["state_dict"].items()}
+    torch.save(ckpt, run / "checkpoints" / "zero.ckpt")
+    np.save(run / "generic.npy", np.zeros(len(bundle.genes), dtype=np.float32))
+    silent = predictor(run, bundle.genes, checkpoint="zero.ckpt", seed=SEED)
+    diff = abs(silent(controls, 1) - controls).tocoo()
+    assert set(diff.col[diff.data != 0].tolist()) == {1}, "a silent model moved other genes"
+    assert abs(silent(controls, None) - controls).nnz == 0, "a target off the axis moved cells"
 
 
 def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
@@ -496,6 +531,7 @@ CHECKS = (
     check_residual_pearson_ranks_predictors,
     check_datamodule_serves_unseen_target_folds,
     check_mlp_learns_a_planted_residual,
+    check_mlp_predictor_moves_only_what_it_predicts,
     check_transfer_moves_cells_by_the_signature,
 )
 

@@ -66,6 +66,7 @@ ships no perturbed cells.
 | `knockdown` | `control` + target gene scaled to 20% (the CRISPRi on-target effect) | **-0.3026** (entry `rxjggqgi5qLWzslKJphl`) |
 | `state` | Arc's released STATE checkpoint applied to the same sampled cells (`make predict BASELINE=state`); the model's genes take its output, the rest keep control counts | identical to `control` by construction — the checkpoint covers none of the 300 targets, see below |
 | `transfer` | cross-context signature transfer: each sampled cell is moved by the target's mean log-fold response across the training contexts that perturbed it (`make signatures`), or by the generic CRISPRi response for targets none did | pending |
+| `mlp` | the pseudobulk MLP (`make train MODEL=mlp`): ESM-2 features of the target -> its fold change per gene beyond the mean response, applied to the sampled cells through the count model; targets a training context perturbed can take their measured response instead (`MEASURED=`) | pending |
 
 ```sh
 make predict BASELINE=control   # -> predictions/control.h5ad
@@ -102,6 +103,44 @@ cheapest no-copy path. So packaging and submitting need a bigger machine than pr
 does, and 20+ GiB of free disk for the .h5ad and the .vcc side by side. The CLI's
 `vcc/sizing.py` is the authority on both numbers (and on the 4.75e9-nonzero hard cap,
 which we are well under).
+
+## The pseudobulk MLP
+
+A small model built for what the scorer pays for. Its training rows are **pseudobulks** —
+one per (cell line, target): the target's summed counts as counts per 10k, against the same
+for that line's controls (`make pseudobulk` -> `models/pseudobulk/support.npz`,
+`src/vcc26/pseudobulk.py`). The label is the log fold change **minus the mean response** of the
+training rows, since the leaderboard's zero is the mean response; the inputs are the target's
+ESM-2 embedding (PCA-256, so any gene symbol can be predicted) and its expression in the
+context's controls (`src/vcc26/features.py`). `DeltaMLP` (`src/vcc26/model.py`, Lightning) maps
+one to the other through a rank-64 head; the loss masks the target's own gene, which the DE
+metrics drop and the count model sets by rule.
+
+```sh
+make pseudobulk SUPPORT_SET=...                       # the training table, once
+uv run scripts/eval_deltas.py models/pseudobulk/support.npz --esm SUPPORT_SET/ESM2_pert_features.pt
+                                                      # yardsticks: generic / signature / ridge
+make train MODEL=mlp TRAIN_ARGS="--fold 0"            # validates on unseen targets -> val_pearson
+make train MODEL=mlp RUN_NAME=mlp--holdout TRAIN_ARGS="--fold none --exclude hepg2 \
+    --drop-targets data/holdout-hepg2/pert_counts.csv"   # honest run for the local scorer
+make predict ROUND=holdout-hepg2 BASELINE=mlp MODEL_DIR=models/runs/mlp--holdout
+make score   ROUND=holdout-hepg2 BASELINE=mlp
+make train MODEL=mlp RUN_NAME=mlp--all TRAIN_ARGS="--fold none"   # everything, for a submission
+make predict BASELINE=mlp MODEL_DIR=models/runs/mlp--all MEASURED=models/pseudobulk/support.npz
+```
+
+Model selection is `val_pearson` (`src/vcc26/evaluate.py`): on validation targets that no
+training context saw, the correlation between predicted and true fold change after the
+context's true mean response is removed from both. A constant profile scores 0 there, as it
+does on the leaderboard; `scripts/eval_deltas.py` prints the references a model must beat on
+the same folds. Training uses CUDA when there is one (`accelerator="auto"`), needs no
+dataloader workers, and tracks to MLflow when `MLFLOW_TRACKING_URI` is set.
+
+Predicted fold changes become counts through `src/vcc26/counts.py`: the sampled control cells
+keep their own counts, decreases are binomially thinned, increases added as Poisson counts in
+proportion to cell depth, the library size is preserved, and the target's own gene is thinned
+to the CRISPRi residual. Rounding a rescaled smooth profile instead — what our STATE path did
+— makes a *perfect* mean prediction call ~10,000 false DE genes against real controls.
 
 ## STATE
 
