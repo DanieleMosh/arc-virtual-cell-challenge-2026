@@ -1,0 +1,55 @@
+"""Noise-preserving count model: move real control cells by per-gene rate factors.
+
+A predicted response is a fold change per gene. Rescaling a smooth profile to the library
+size and rounding it destroys the count noise a rank test relies on — a *perfect* mean
+prediction, rounded, calls thousands of false DE genes against real controls — and adding a
+delta in log1p space before rounding turns small fold changes on sparse genes into huge ones.
+Here the control cells keep their own counts and only the difference is sampled: decreases
+thin the observed counts, increases add Poisson counts in proportion to each cell's depth.
+The expected total of every gene is exactly `rate` times its control total.
+"""
+
+import numpy as np
+import scipy.sparse as sp
+
+MAX_ABS_LFC = 3.0  # |natural-log fold change| a prediction may ask for (x20)
+UNCHANGED = 1e-9  # |rate - 1| below this leaves a gene's counts untouched
+
+
+def rates(lfc: np.ndarray, scale: float = 1.0, max_abs: float = MAX_ABS_LFC) -> np.ndarray:
+    """Natural-log fold changes per gene -> multiplicative rate factors."""
+    return np.exp(np.clip(scale * np.asarray(lfc, dtype=np.float64), -max_abs, max_abs))
+
+
+def resample(
+    x: sp.csr_matrix, rate: np.ndarray, rng: np.random.Generator, keep_library: bool = True
+) -> sp.csr_matrix:
+    """Cells `x` [cells x genes, integer counts] with gene g's expected total scaled by rate[g].
+
+    `keep_library` rescales the factors by the block's own composition so the expected
+    library size is unchanged, which is what a fold change between CP10k profiles means.
+    A rate of all ones returns the cells as they are.
+    """
+    x = sp.csr_matrix(x, dtype=np.float32)
+    rate = np.asarray(rate, dtype=np.float64)
+    if np.all(np.abs(rate - 1) < UNCHANGED):
+        return x
+    depth = np.asarray(x.sum(1)).ravel()
+    composition = np.asarray(x.sum(0)).ravel() / max(depth.sum(), 1.0)
+    if keep_library:
+        rate = rate / float(rate @ composition)
+
+    out = x.copy()
+    per_entry = rate[out.indices]
+    down = per_entry < 1 - UNCHANGED
+    out.data[down] = rng.binomial(out.data[down].astype(np.int64), per_entry[down])
+
+    up = np.flatnonzero(rate > 1 + UNCHANGED)
+    if up.size:
+        expected = depth[:, None] * (composition[up] * (rate[up] - 1))[None, :]
+        added = sp.csr_matrix(rng.poisson(expected).astype(np.float32))
+        out = out + sp.csr_matrix((added.data, up[added.indices], added.indptr), shape=out.shape)
+    out = sp.csr_matrix(out)
+    out.eliminate_zeros()
+    out.sort_indices()
+    return out
