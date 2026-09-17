@@ -18,6 +18,7 @@ from vcc26.bundle import Bundle
 from vcc26.counts import resample
 from vcc26.holdout import HoldoutSpec, build
 from vcc26.predict import blocks, write_prediction
+from vcc26.pseudobulk import PseudobulkTable, from_h5
 from vcc26.sampling import SampledSets
 from vcc26.scoring import with_controls
 from vcc26.signatures import Signatures, combine, file_means
@@ -194,27 +195,59 @@ def check_model_space_round_trip(bundle: Bundle, tmp: Path) -> None:
     assert read_predict_toml(run) == ("log1p", 0.0), "predict.toml round trip"
 
 
-def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
-    """Signatures recover a planted response, and transfer applies it through the count model."""
+N_PLANTED = 60  # cells per planted context, half of them controls
+
+
+def planted_contexts(tmp: Path) -> list[Path]:
+    """Two support-set-like files; in both, BBB knocks itself down 5x and doubles EEE.
+
+    The perturbed cells are the control cells with only that change, so nothing else moves.
+    """
     rng = np.random.default_rng(3)
-    n = 60
+    n = N_PLANTED
     half = rng.integers(5, 40, size=(n // 2, len(GENES))).astype(np.float64)
-    # Two training contexts; in both, BBB knocks itself down 5x and doubles EEE. The
-    # perturbed cells are the control cells with only that change, so nothing else moves.
-    files = []
+    paths = []
     for k, ctx in enumerate(("k562", "rpe1")):
         counts = np.vstack([half, half]) * (1 + k)  # a different depth per context
         counts[n // 2 :, 1] /= 5
         counts[n // 2 :, 4] *= 2
         labels = ["non-targeting"] * (n // 2) + ["BBB"] * (n // 2)
         adata = ad.AnnData(
-            X=sp.csr_matrix(np.log1p(np.rint(counts))),
+            X=sp.csr_matrix(np.log1p(np.rint(counts))),  # the support set is log1p of raw counts
             obs=pd.DataFrame({"target_gene": labels}, index=[f"{ctx}{i}" for i in range(n)]),
             var=pd.DataFrame(index=pd.Index(GENES, name="gene")),
         )
         adata.write_h5ad(tmp / f"{ctx}.h5")
-        files.append(file_means(tmp / f"{ctx}.h5", chunk=7))
-    sig = combine(files)
+        paths.append(tmp / f"{ctx}.h5")
+    return paths
+
+
+def check_pseudobulk_table_holds_fold_changes(bundle: Bundle, tmp: Path) -> None:
+    """The training table recovers a planted fold change exactly, in every context."""
+    table = PseudobulkTable.concat([from_h5(p, chunk=7) for p in planted_contexts(tmp)])
+    assert table.contexts == ["k562", "rpe1"] and table.target.tolist() == ["BBB", "BBB"]
+    assert table.n_cells.tolist() == [N_PLANTED // 2] * 2 and table.mask().all()
+    assert np.allclose(table.mean.sum(1), 1e4) and np.allclose(table.control.sum(1), 1e4)
+    # Counts per 10k are compositional: /5 and x2 on two of six genes shift the rest a little.
+    lfc = table.lfc()
+    shift = lfc[:, [0, 2, 3, 5]].mean()
+    assert abs(shift) < 0.1 and abs(lfc[:, [0, 2, 3, 5]] - shift).max() < 0.02, f"untouched: {lfc}"
+    assert np.allclose(lfc[:, 1] - shift, np.log(1 / 5), atol=0.05), f"knockdown: {lfc[:, 1]}"
+    assert np.allclose(lfc[:, 4] - shift, np.log(2), atol=0.05), f"doubling: {lfc[:, 4]}"
+
+    assert len(table.without({"BBB"})) == 0 and len(table.without({"ZZZ"})) == 2, "without"
+    kept = table.exclude({"k562"})
+    assert len(kept) == 1 and kept.contexts[kept.context[0]] == "rpe1", "exclude"
+    table.save(tmp / "table.npz")
+    loaded = PseudobulkTable.load(tmp / "table.npz")
+    assert loaded.genes == GENES and loaded.target.tolist() == ["BBB", "BBB"], "npz round trip"
+    assert np.allclose(loaded.lfc(), lfc) and loaded.mask().all(), "npz round trip"
+
+
+def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
+    """Signatures recover a planted response, and transfer applies it through the count model."""
+    n = N_PLANTED
+    sig = combine([file_means(p, chunk=7) for p in planted_contexts(tmp)])
     assert sig.targets == ["BBB"] and sig.n_contexts.tolist() == [2], "targets/contexts"
     assert sig.n_cells.tolist() == [n], "cells behind the mean"
     d = sig.delta[0]
@@ -298,6 +331,7 @@ CHECKS = (
     check_merge_counts_places_columns,
     check_holdout_splits_a_context,
     check_model_space_round_trip,
+    check_pseudobulk_table_holds_fold_changes,
     check_transfer_moves_cells_by_the_signature,
 )
 

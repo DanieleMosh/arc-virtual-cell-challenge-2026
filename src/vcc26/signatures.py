@@ -58,29 +58,43 @@ class FileMeans:
         )
 
 
-def file_means(path: Path | str, chunk: int = 5000) -> FileMeans:
-    """Stream a support-set file in row chunks; never holds more than `chunk` cells."""
+def grouped_sums(
+    path: Path | str, transform, chunk: int = 5000
+) -> tuple[list[str], list[str], np.ndarray, np.ndarray]:
+    """Per-label sums of `transform(X)` over a support-set file, streamed in row chunks.
+
+    Returns (genes, labels, sums [labels x genes], cells per label); never holds more than
+    `chunk` cells. The control label must be present.
+    """
     adata = ad.read_h5ad(path, backed="r")
     genes = [str(g) for g in adata.var_names]
     labels = adata.obs[PERT_COL].astype(str).to_numpy()
     names = sorted(set(labels))
+    if CONTROL not in names:
+        raise ValueError(f"{path}: no '{CONTROL}' cells")
     code = {g: i for i, g in enumerate(names)}
     codes = np.array([code[g] for g in labels])
     sums = np.zeros((len(names), len(genes)))
     counts = np.bincount(codes, minlength=len(names)).astype(np.float64)
     for start in range(0, adata.n_obs, chunk):
         stop = min(start + chunk, adata.n_obs)
-        x = log_cp10k(adata[start:stop].to_memory().X)
+        x = transform(adata[start:stop].to_memory().X)
         onehot = sp.csr_matrix(
             (np.ones(stop - start), (codes[start:stop], np.arange(stop - start))),
             shape=(len(names), stop - start),
         )
         sums += (onehot @ x).toarray()
+    adata.file.close()
+    return genes, names, sums, counts
+
+
+def file_means(path: Path | str, chunk: int = 5000) -> FileMeans:
+    """Mean log1p(CP10k) profile per target of one support-set file, and of its controls."""
+    genes, names, sums, counts = grouped_sums(path, log_cp10k, chunk)
     mean = sums / np.maximum(counts, 1)[:, None]
-    if CONTROL not in code:
-        raise ValueError(f"{path}: no '{CONTROL}' cells")
     keep = [i for i, g in enumerate(names) if g != CONTROL]
-    return FileMeans(genes, [names[i] for i in keep], mean[keep], counts[keep], mean[code[CONTROL]])
+    control = mean[names.index(CONTROL)]
+    return FileMeans(genes, [names[i] for i in keep], mean[keep], counts[keep], control)
 
 
 @dataclass(frozen=True)
