@@ -1,4 +1,4 @@
-.PHONY: setup data verify predict prep submit state-model support-set train plot holdout signatures pseudobulk score test lint fmt
+.PHONY: setup data verify predict prep submit state-model support-set train plot holdout signatures pseudobulk replogle score test lint fmt
 
 # validation | final | holdout-<context> (see `make holdout`)
 ROUND ?= validation
@@ -102,9 +102,24 @@ signatures: ## Build $(SUPPORT_SET) perturbation signatures into models/signatur
 		$(if $(UNSEEN),--drop-targets data/holdout-$(EXCLUDE)/pert_counts.csv) \
 		-o models/signatures/$(if $(EXCLUDE),not-$(EXCLUDE)$(if $(UNSEEN),-unseen),all).npz
 
-pseudobulk: ## Build the pseudobulk response table of $(SUPPORT_SET) into $(PSEUDOBULK)
+# Replogle et al. 2022 published pseudobulks (CC BY 4.0, doi:10.25452/figshare.plus.20029387):
+# the genome-scale K562 screen, the RPE1 and the K562 essential-gene screens, ~550 MB together.
+REPLOGLE ?= data/replogle
+REPLOGLE_BULK = K562_gwps_raw_bulk_01 rpe1_raw_bulk_01 K562_essential_raw_bulk_01
+replogle: ## Download the Replogle 2022 pseudobulk files into $(REPLOGLE)
+	mkdir -p $(REPLOGLE)
+	cd $(REPLOGLE) && curl -sSL -C - -o K562_gwps_raw_bulk_01.h5ad https://ndownloader.figshare.com/files/35774443
+	cd $(REPLOGLE) && curl -sSL -C - -o rpe1_raw_bulk_01.h5ad https://ndownloader.figshare.com/files/35775581
+	cd $(REPLOGLE) && curl -sSL -C - -o K562_essential_raw_bulk_01.h5ad https://ndownloader.figshare.com/files/35773070
+	cd $(REPLOGLE) && shasum -a 256 -c $(CURDIR)/configs/replogle.sha256
+
+# With the Replogle files present, the table includes them (and says how many of the
+# round's targets it then measures); without, it is the support set alone.
+BULK_FILES = $(wildcard $(addsuffix .h5ad,$(addprefix $(REPLOGLE)/,$(REPLOGLE_BULK))))
+pseudobulk: ## Build the pseudobulk response table into $(PSEUDOBULK)
 	uv run scripts/build_pseudobulk.py \
-		$(addsuffix .h5,$(addprefix $(SUPPORT_SET)/,$(SUPPORT_CONTEXTS))) -o $(PSEUDOBULK)
+		$(addsuffix .h5,$(addprefix $(SUPPORT_SET)/,$(SUPPORT_CONTEXTS))) -o $(PSEUDOBULK) \
+		$(if $(BULK_FILES),--replogle $(BULK_FILES)) --targets $(DATA)/pert_counts.csv
 
 score: ## Score $(PRED).h5ad against $(DATA)/real.h5ad with cell-eval2, on the leaderboard's scale
 	uv run scripts/score.py $(PRED).h5ad --data $(DATA)

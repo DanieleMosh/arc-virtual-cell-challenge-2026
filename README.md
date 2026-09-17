@@ -117,6 +117,7 @@ one to the other through a rank-64 head; the loss masks the target's own gene, w
 metrics drop and the count model sets by rule.
 
 ```sh
+make replogle                                         # optional but decisive: Replogle 2022 pseudobulks (~550 MB)
 make pseudobulk SUPPORT_SET=...                       # the training table, once
 uv run scripts/eval_deltas.py models/pseudobulk/support.npz --esm SUPPORT_SET/ESM2_pert_features.pt
                                                       # yardsticks: generic / signature / ridge
@@ -128,6 +129,14 @@ make score   ROUND=holdout-hepg2 BASELINE=mlp
 make train MODEL=mlp RUN_NAME=mlp--all TRAIN_ARGS="--fold none"   # everything, for a submission
 make predict BASELINE=mlp MODEL_DIR=models/runs/mlp--all MEASURED=models/pseudobulk/support.npz
 ```
+
+The support set alone perturbs ~250 genes, 17 of them among a round's 300 targets. `make replogle`
+adds the published pseudobulks of [Replogle et al. 2022](https://doi.org/10.25452/figshare.plus.20029387)
+(CC BY 4.0): the genome-scale K562 screen, RPE1 and K562 essential screens — ~9,800 distinct
+targets, a measured response for most of a round's panel (`make pseudobulk` prints the count). They measure
+~8k of the axis' genes (`measured` masks the rest out of the loss and the metric) and replace the
+support-set contexts cut from the same experiments. `MEASURED=` at predict time uses those measured
+responses directly for the targets that have one; the model covers the rest.
 
 Model selection is `val_pearson` (`src/vcc26/evaluate.py`): on validation targets that no
 training context saw, the correlation between predicted and true fold change after the

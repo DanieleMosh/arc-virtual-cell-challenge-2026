@@ -12,6 +12,7 @@ sources other than the support set measure fewer genes than the model axis.
 from dataclasses import dataclass
 from pathlib import Path
 
+import anndata as ad
 import numpy as np
 
 from vcc26.holdout import to_counts
@@ -53,6 +54,61 @@ def from_h5(path: Path | str, chunk: int = 5000) -> Pseudobulk:
         cp10k(sums[names.index(CONTROL)]).astype(np.float32),
         np.ones(len(genes), dtype=bool),
     )
+
+
+def from_replogle_bulk(path: Path | str, genes: list[str], min_cells: int = 20) -> Pseudobulk:
+    """A published pseudobulk file of Replogle et al. 2022 (`*_raw_bulk_01.h5ad`), on `genes`.
+
+    Rows are guide pairs named `<id>_<SYMBOL>_<promoter>_<ENSG>` (controls: `non-targeting`)
+    holding the mean UMI count per cell, with `num_cells_filtered` cells behind each; var is
+    Ensembl ids with a `gene_name` column. Rows of one target are merged by cell count, as
+    are the controls; genes are matched to `genes` by symbol (repeated symbols summed), and
+    the ones the file does not measure are flagged in `measured`. Counts per 10k are taken
+    over the measured genes, which leaves fold changes as they are.
+    """
+    path = Path(path)
+    adata = ad.read_h5ad(path)
+    symbol = np.array([name.split("_")[1] for name in adata.obs_names])
+    cells = np.nan_to_num(adata.obs["num_cells_filtered"].to_numpy(dtype=np.float64))
+    index = {g: i for i, g in enumerate(genes)}
+    cols = np.array([index.get(g, -1) for g in adata.var["gene_name"].astype(str)])
+    sums = np.zeros((adata.n_obs, len(genes)))
+    x = np.nan_to_num(np.asarray(adata.X, dtype=np.float64)) * cells[:, None]
+    np.add.at(sums.T, cols[cols >= 0], x.T[cols >= 0])
+    measured = np.zeros(len(genes), dtype=bool)
+    measured[cols[cols >= 0]] = True
+
+    targets = sorted(set(symbol[(symbol != CONTROL) & (cells >= 1)]))
+    row_of = {t: i for i, t in enumerate(targets)}
+    merged, n_cells = np.zeros((len(targets), len(genes))), np.zeros(len(targets))
+    for i, t in enumerate(symbol):
+        if t in row_of:
+            merged[row_of[t]] += sums[i]
+            n_cells[row_of[t]] += cells[i]
+    keep = n_cells >= min_cells
+    return Pseudobulk(
+        path.stem,
+        genes,
+        [t for t, k in zip(targets, keep, strict=True) if k],
+        cp10k(merged[keep]).astype(np.float32),
+        n_cells[keep].astype(np.int64),
+        cp10k(sums[symbol == CONTROL].sum(0)).astype(np.float32),
+        measured,
+    )
+
+
+def agreement(a: Pseudobulk, b: Pseudobulk, min_cells: int = 50) -> tuple[int, float]:
+    """(shared targets, median Pearson of their fold changes) over the genes both measure."""
+    ta, tb = PseudobulkTable.concat([a]), PseudobulkTable.concat([b])
+    genes = a.measured & b.measured
+    shared = [
+        t
+        for t in sorted(set(a.targets) & set(b.targets))
+        if min(a.n_cells[a.targets.index(t)], b.n_cells[b.targets.index(t)]) >= min_cells
+    ]
+    la, lb = ta.lfc()[:, genes], tb.lfc()[:, genes]
+    scores = [np.corrcoef(la[a.targets.index(t)], lb[b.targets.index(t)])[0, 1] for t in shared]
+    return len(shared), float(np.median(scores)) if scores else float("nan")
 
 
 @dataclass(frozen=True)
