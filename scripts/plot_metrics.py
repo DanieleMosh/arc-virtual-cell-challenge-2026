@@ -14,6 +14,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 PANELS = {  # title -> (columns, log scale)
     "loss": (["train_loss", "val_loss"], True),
+    "validation Pearson beyond the mean response": (["val_pearson"], False),
     "throughput (batches/s)": (["batches_per_second"], False),
     "temperature (°C)": (["cpu_temp_c", "gpu_temp_c"], False),
 }
