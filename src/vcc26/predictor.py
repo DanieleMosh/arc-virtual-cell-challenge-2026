@@ -17,7 +17,7 @@ import torch
 
 from vcc26.baselines import KNOCKDOWN_RESIDUAL
 from vcc26.counts import rates, resample
-from vcc26.evaluate import predict_signature
+from vcc26.evaluate import Measured
 from vcc26.model import DeltaMLP
 from vcc26.pseudobulk import TARGET_SUM, PseudobulkTable
 from vcc26.state import gene_columns
@@ -46,7 +46,8 @@ def predictor(
     esm = dict(zip(features["names"].astype(str), features["esm"], strict=True))
     if measured is not None and measured.genes != model_genes:
         raise ValueError("the measured table is not on the run's gene axis")
-    known = set(measured.target) if measured is not None else set()
+    responses = Measured(measured) if measured is not None else None
+    known = responses.targets if responses is not None else set()
 
     cols = gene_columns(model_genes, genes)
     present = cols >= 0
@@ -55,7 +56,7 @@ def predictor(
     def response(target: str | None, expression: float) -> np.ndarray:
         """Natural-log fold change per model gene."""
         if target in known:
-            return predict_signature(measured, np.array([target]))[0]
+            return responses.get(target)
         if target not in esm:
             return generic
         batch = {
