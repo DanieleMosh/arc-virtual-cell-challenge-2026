@@ -16,8 +16,9 @@ def esm_features(path: Path | str, k: int = 256, seed: int = 0) -> tuple[list[st
     names = sorted(embeddings)
     x = torch.stack([embeddings[g].float().reshape(-1) for g in names])
     x = (x - x.mean(0)) / x.std(0).clamp_min(1e-6)
-    torch.manual_seed(seed)
-    _, _, v = torch.pca_lowrank(x, q=min(k, *x.shape), center=False, niter=4)
+    with torch.random.fork_rng():  # deterministic PCA without resetting the caller's seed
+        torch.manual_seed(seed)
+        _, _, v = torch.pca_lowrank(x, q=min(k, *x.shape), center=False, niter=4)
     z = x @ v
     return names, (z / z.std()).numpy().astype(np.float32)
 

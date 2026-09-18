@@ -388,9 +388,11 @@ def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
     assert torch.allclose(masked_pearson(a, b, keep), torch.ones(1)), "masked_pearson"
 
     table_path, esm_path = planted_files(tmp)
-    torch.manual_seed(SEED)
+    torch.manual_seed(123)
     data = PseudobulkDataModule(table_path, esm_path, fold=1, batch_size=32)
     data.setup()
+    assert torch.random.initial_seed() == 123, "loading features reset the training seed"
+    torch.manual_seed(SEED)
     model = DeltaMLP(data.n_features, len(data.genes), hidden=64, rank=8, dropout=0.0, lr=3e-3)
     trainer = fit(model, data, tmp / "runs", "planted", max_steps=300, settings={"seed": SEED})
     pearson = float(trainer.callback_metrics["val_pearson"])
