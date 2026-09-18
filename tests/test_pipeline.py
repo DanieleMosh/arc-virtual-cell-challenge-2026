@@ -38,6 +38,7 @@ from vcc26.pseudobulk import (
     from_h5,
     from_replogle_bulk,
 )
+from vcc26.review import METRICS, load, markdown, scale_maps, summarize
 from vcc26.sampling import SampledSets
 from vcc26.scoring import with_controls
 from vcc26.signatures import Signatures, combine, file_means
@@ -486,6 +487,44 @@ def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> No
     assert shared == 1 and np.isclose(r, 1.0), "a pseudobulk does not agree with itself"
 
 
+def check_review_recovers_the_scale_and_pairs_targets(bundle: Bundle, tmp: Path) -> None:
+    """Scored files -> leaderboard-scale intervals and paired gains, from the files alone."""
+    rng = np.random.default_rng(21)
+    targets = [f"T{i}" for i in range(40)]
+    slope = {m: (rng.uniform(1, 3), rng.uniform(-2, 0)) for m in METRICS}
+    for name, shift in (("worse", 0.0), ("better", 0.5)):
+        root = tmp / "round" / f"{name}.scores" / "run"
+        root.mkdir(parents=True, exist_ok=True)
+        rows, scaled = [], {}
+        for m in METRICS:
+            raw = rng.normal(0.5 + shift, 0.2, len(targets))
+            rows += [
+                {"perturbation": t, "metric": m, "value": v}
+                for t, v in zip(targets, raw, strict=True)
+            ]
+            a, b = slope[m]
+            scaled[m] = a * raw.mean() + b
+        pd.DataFrame(rows).to_csv(root / "results.csv", index=False)
+        scaled["avg_score"] = float(np.mean(list(scaled.values())))
+        pd.DataFrame({"metric": list(scaled), "from_replicate": list(scaled.values())}).to_csv(
+            root.parent / "scored.csv", index=False
+        )
+    candidates = [load(tmp / "round", n) for n in ("worse", "better")]
+    maps = scale_maps(candidates)
+    for m, (a, b) in slope.items():
+        assert np.allclose(maps[m], (a, b)), f"scale map of {m}: {maps[m]} vs {(a, b)}"
+    summary = summarize(candidates, "worse")
+    better = summary[(summary.candidate == "better") & (summary.metric != "overall")]
+    assert (better.delta > 0).all() and (better.delta_lo > 0).all(), "paired gain not detected"
+    assert (better.wins > 0.8).all() and (better.n == 40).all(), "wins / n"
+    for _, r in better.iterrows():
+        assert r.lo <= r.score <= r.hi, f"score outside its own interval: {r.to_dict()}"
+    entry = {"model_name": "x", "score_avg": 0.1, "rank": 5}
+    entry.update({f"score_{short}": 0.0 for short in METRICS.values()})
+    text = markdown(summary, "worse", entry)
+    assert "| better |" in text and "rank 5" in text and "bootstrap" in text, text[:300]
+
+
 def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
     """Signatures recover a planted response, and transfer applies it through the count model."""
     n = N_PLANTED
@@ -579,6 +618,7 @@ CHECKS = (
     check_datamodule_serves_unseen_target_folds,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
+    check_review_recovers_the_scale_and_pairs_targets,
     check_transfer_moves_cells_by_the_signature,
 )
 

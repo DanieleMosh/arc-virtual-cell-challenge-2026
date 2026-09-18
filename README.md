@@ -305,6 +305,13 @@ upload (`--dry-run` to only validate).
   baseline is the sampled cells untouched; a baseline only changes what it claims to).
   It builds its own synthetic bundle, so it needs no downloaded data.
 - Model code lives in `src/vcc26/`; one-off tooling in `scripts/`.
+- **Every PR that trains, tunes or submits a model carries its results review**: `make review
+  ROUND=holdout-<ctx> CANDIDATES="control <yardstick> <model>" [ENTRY=<entry id>]` renders
+  `docs/results/<round>--<model>.png` (committed) and prints the two tables the PR template asks
+  for. The review is the same for every architecture — it only reads what `make score` wrote —
+  so models stay comparable: each score with a 95% bootstrap interval over the scored targets,
+  and a *paired* comparison against the baseline on the same targets (mean gain, its interval,
+  share of targets won). Leaderboard entries go in the table too, never in tracked files.
 
 ## Training data candidates
 

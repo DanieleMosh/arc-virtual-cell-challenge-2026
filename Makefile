@@ -1,4 +1,4 @@
-.PHONY: setup data verify predict prep submit state-model support-set train plot holdout signatures pseudobulk replogle score test lint fmt
+.PHONY: setup data verify predict prep submit state-model support-set train plot holdout signatures pseudobulk replogle score review test lint fmt
 
 # validation | final | holdout-<context> (see `make holdout`)
 ROUND ?= validation
@@ -123,6 +123,14 @@ pseudobulk: ## Build the pseudobulk response table into $(PSEUDOBULK)
 
 score: ## Score $(PRED).h5ad against $(DATA)/real.h5ad with cell-eval2, on the leaderboard's scale
 	uv run scripts/score.py $(PRED).h5ad --data $(DATA)
+
+# Every model PR carries this: `make review ROUND=holdout-<ctx> CANDIDATES="control transfer <new>"
+# [ENTRY=<leaderboard entry id>] [RUN_DIR=<run>]` -> docs/results/<png> + the markdown table.
+CANDIDATES ?= control
+ENTRY ?=
+review: ## Figure + markdown table for scored candidates on $(ROUND), paired against the first
+	uv run --extra train scripts/review.py $(ROUND) $(CANDIDATES) \
+		$(if $(strip $(ENTRY)),--entry $(strip $(ENTRY))) $(if $(strip $(REVIEW_RUN)),--run $(strip $(REVIEW_RUN)))
 
 state-model: ## Download the STATE checkpoint into $(MODEL_DIR)
 	uv run --extra state scripts/download_state.py --repo $(STATE_REPO) --run $(STATE_RUN)
