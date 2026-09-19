@@ -32,6 +32,8 @@ METRICS = {
     "de_wilcoxon_lfc_nmae": "nmae",
 }
 OVERALL = "avg_score"
+# scored-scale metrics whose per-target raw value is filed under another name
+RAW = {"expr_mse_unbiased_capped_norm": "expr_mse_unbiased_capped"}
 BOOTSTRAPS = 2000
 
 
@@ -48,7 +50,8 @@ def load(round_dir: Path | str, name: str) -> Scored:
     per_target = (
         pd.read_csv(root / "run" / "results.csv")
         .pivot(index="perturbation", columns="metric", values="value")
-        .reindex(columns=list(METRICS))
+        .reindex(columns=[RAW.get(m, m) for m in METRICS])
+        .set_axis(list(METRICS), axis=1)
     )
     return Scored(name, scored.astype(float), per_target)
 
@@ -151,7 +154,9 @@ def markdown(summary: pd.DataFrame, baseline: str, entry: dict | None = None) ->
         for m in METRICS.values():
             r = group[group.metric == m].iloc[0]
             cells.append(
-                f"{r.delta:+.2f} [{r.delta_lo:+.2f}, {r.delta_hi:+.2f}] {100 * r.wins:.0f}%"
+                "—"
+                if not np.isfinite(r.delta)
+                else f"{r.delta:+.2f} [{r.delta_lo:+.2f}, {r.delta_hi:+.2f}] {100 * r.wins:.0f}%"
             )
         lines.append(f"| {name} | " + " | ".join(cells) + " |")
     n = int(summary.n.dropna().max()) if "n" in summary else 0

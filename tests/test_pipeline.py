@@ -38,7 +38,7 @@ from vcc26.pseudobulk import (
     from_h5,
     from_replogle_bulk,
 )
-from vcc26.review import METRICS, load, markdown, scale_maps, summarize
+from vcc26.review import METRICS, RAW, load, markdown, scale_maps, summarize
 from vcc26.sampling import SampledSets
 from vcc26.scoring import with_controls
 from vcc26.signatures import Signatures, combine, file_means
@@ -499,7 +499,7 @@ def check_review_recovers_the_scale_and_pairs_targets(bundle: Bundle, tmp: Path)
         for m in METRICS:
             raw = rng.normal(0.5 + shift, 0.2, len(targets))
             rows += [
-                {"perturbation": t, "metric": m, "value": v}
+                {"perturbation": t, "metric": RAW.get(m, m), "value": v}
                 for t, v in zip(targets, raw, strict=True)
             ]
             a, b = slope[m]
