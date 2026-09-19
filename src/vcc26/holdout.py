@@ -24,7 +24,7 @@ PERT_COL = "target_gene"
 @dataclass(frozen=True)
 class HoldoutSpec:
     n_targets: int = 300
-    n_cells: int = 400  # reference cells per target, and cells to predict per target
+    n_cells: int = 400  # reference cells per target (at most), and as many cells to predict
     # Perturbed cells a target needs to be scorable; the support-set contexts are small
     # (68 targets each, 40-100 cells apiece).
     min_cells: int = 30
@@ -82,9 +82,11 @@ def build(source: Path, out: Path, name: str, spec: HoldoutSpec | None = None) -
 
     out.mkdir(parents=True, exist_ok=True)
     pd.DataFrame({"gene": genes}).to_csv(out / "gene_names.csv", index=False)
-    pd.DataFrame({PERT_COL: list(perturbed), "n_cells": spec.n_cells}).to_csv(
-        out / "pert_counts.csv", index=False
-    )
+    # Predict as many cells as the reference has: a rank test on 400 predicted cells against
+    # 60 real ones would call DE genes the reference has no power to confirm.
+    pd.DataFrame(
+        {PERT_COL: list(perturbed), "n_cells": [len(rows) for rows in perturbed.values()]}
+    ).to_csv(out / "pert_counts.csv", index=False)
     is_control = (cells.obs[PERT_COL] == CONTROL).to_numpy()
     cells[is_control].copy().write_h5ad(out / f"context_{name}.h5ad")
     cells.write_h5ad(out / "real.h5ad")

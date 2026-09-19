@@ -16,9 +16,18 @@ from scipy.stats import false_discovery_control, mannwhitneyu
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL, transfer
 from vcc26.bundle import Bundle
 from vcc26.counts import resample
+from vcc26.evaluate import (
+    fold_of,
+    folds,
+    predict_generic,
+    predict_ridge,
+    predict_signature,
+    residual_pearson,
+)
+from vcc26.features import table_features
 from vcc26.holdout import HoldoutSpec, build
 from vcc26.predict import blocks, write_prediction
-from vcc26.pseudobulk import PseudobulkTable, from_h5
+from vcc26.pseudobulk import Pseudobulk, PseudobulkTable, from_h5
 from vcc26.sampling import SampledSets
 from vcc26.scoring import with_controls
 from vcc26.signatures import Signatures, combine, file_means
@@ -148,7 +157,7 @@ def check_holdout_splits_a_context(bundle: Bundle, tmp: Path) -> None:
 
     held = Bundle.load(out)
     assert held.contexts == ["ctx"] and held.genes == GENES, "bundle layout"
-    assert held.perts == {"BBB": 10, "DDD": 10}, f"pert_counts {held.perts}"
+    assert held.perts == {"BBB": 10, "DDD": 8}, f"pert_counts {held.perts}"
     controls = held.load_controls("ctx")
     assert controls.n_obs == 20 and (controls.obs["target_gene"] == "non-targeting").all()
     x = controls.X.toarray()
@@ -244,6 +253,68 @@ def check_pseudobulk_table_holds_fold_changes(bundle: Bundle, tmp: Path) -> None
     assert np.allclose(loaded.lfc(), lfc) and loaded.mask().all(), "npz round trip"
 
 
+def planted_table(n_targets: int = 60, n_genes: int = 40, n_features: int = 4):
+    """A table whose responses are a shared generic plus a residual linear in the features.
+
+    Returns (table, esm names, esm features); two contexts see every target, with
+    different generics and control levels, so the residual is the only target-specific part.
+    """
+    rng = np.random.default_rng(9)
+    genes = [f"G{i}" for i in range(n_genes)]
+    targets = [f"T{i}" for i in range(n_targets)]
+    esm = rng.normal(size=(n_targets, n_features)).astype(np.float32)
+    residual = esm @ rng.normal(0, 0.3, size=(n_features, n_genes))
+    parts = []
+    for c, ctx in enumerate(("ctxA", "ctxB")):
+        control = rng.uniform(50, 500, n_genes)
+        lfc = rng.normal(0, 0.2, n_genes)[None, :] + residual + rng.normal(0, 0.02, residual.shape)
+        mean = (control[None, :] + 1) * np.exp(lfc) - 1  # so that table.lfc() is exactly `lfc`
+        parts.append(
+            Pseudobulk(
+                ctx,
+                genes,
+                targets,
+                mean,
+                np.full(n_targets, 50 + c),
+                control,
+                np.ones(n_genes, bool),
+            )
+        )
+    return PseudobulkTable.concat(parts), targets, esm
+
+
+def check_residual_pearson_ranks_predictors(bundle: Bundle, tmp: Path) -> None:
+    """Unseen-target folds: the mean response scores 0, the right features score 1."""
+    table, names, esm = planted_table()
+    features, known = table_features(table, names, esm)
+    assert known.all() and features.shape == (len(table), esm.shape[1] + 1), "feature table"
+    assert not table_features(table.rows(np.arange(len(table)) < 2), ["T1"], esm[:1])[1][0]
+
+    fold = folds(table)
+    assert fold_of("T3") == fold_of("T3") and len(set(fold)) == 5, "folds"
+    for t in set(table.target):
+        assert len(set(fold[table.target == t])) == 1, f"target {t} is split across folds"
+
+    val, fit = fold == 0, fold != 0
+    rows, train = np.flatnonzero(val), table.rows(fit)
+    assert not set(train.target) & set(table.target[rows]), "validation targets leak into training"
+    targets = table.target[rows]
+    flat = residual_pearson(predict_generic(train, targets), table, rows)[0]
+    unseen = residual_pearson(predict_signature(train, targets), table, rows)[0]
+    ridge = residual_pearson(predict_ridge(train, features[fit], features[rows], 1.0), table, rows)[
+        0
+    ]
+    assert abs(flat) < 0.25 and np.isclose(unseen, flat), f"generic {flat}, signature {unseen}"
+    assert ridge > 0.9, f"ridge on the planting features scores {ridge}"
+
+    # A target seen in another context: its signature there is the answer here, up to the
+    # difference between the two contexts' mean responses, which the metric charges for.
+    other = table.exclude({"ctxA"})
+    rows_a = np.flatnonzero(table.context == 0)
+    seen = residual_pearson(predict_signature(other, table.target[rows_a]), table, rows_a)[0]
+    assert seen > 0.8, f"signature of a seen target scores {seen}"
+
+
 def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
     """Signatures recover a planted response, and transfer applies it through the count model."""
     n = N_PLANTED
@@ -332,6 +403,7 @@ CHECKS = (
     check_holdout_splits_a_context,
     check_model_space_round_trip,
     check_pseudobulk_table_holds_fold_changes,
+    check_residual_pearson_ranks_predictors,
     check_transfer_moves_cells_by_the_signature,
 )
 
