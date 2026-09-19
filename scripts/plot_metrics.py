@@ -1,6 +1,11 @@
-"""Plot the training curves of a STATE run from its Lightning CSV log.
+"""Plot a training run from its Lightning CSV log — any model, any metric names.
 
-Usage: uv run --extra train scripts/plot_metrics.py RUN_DIR [-o OUT.png]
+Usage: uv run --extra train scripts/plot_metrics.py RUN_DIR [-o docs/training/RUN.png]
+
+Panels: the loss (train and validation, log scale), then one panel per validation metric
+the model logged (`val_<name>`: Pearson, R2, ...), then run health (throughput, temperature)
+when present. Prints a one-line markdown summary for the PR: final losses, the best value
+and step of each validation metric.
 """
 
 import argparse
@@ -12,11 +17,9 @@ import pandas as pd
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-PANELS = {  # title -> (columns, log scale)
-    "loss": (["train_loss", "val_loss"], True),
-    "validation Pearson beyond the mean response": (["val_pearson"], False),
-    "throughput (batches/s)": (["batches_per_second"], False),
-    "temperature (°C)": (["cpu_temp_c", "gpu_temp_c"], False),
+HEALTH = {  # title -> columns, shown when logged
+    "throughput (batches/s)": ["batches_per_second"],
+    "temperature (°C)": ["cpu_temp_c", "gpu_temp_c"],
 }
 
 
@@ -27,24 +30,45 @@ def load_metrics(run_dir: Path) -> pd.DataFrame:
     return pd.read_csv(files[-1])
 
 
-def series(df: pd.DataFrame, col: str, smooth: int) -> pd.DataFrame:
-    s = df[["step", col]].dropna().groupby("step").mean()
+def series(df: pd.DataFrame, col: str, smooth: int) -> pd.Series:
+    s = df[["step", col]].dropna().groupby("step").mean()[col]
     return s.rolling(smooth, min_periods=1).mean() if len(s) > 10 * smooth else s
 
 
+def val_metrics(df: pd.DataFrame) -> list[str]:
+    return [c for c in df.columns if c.startswith("val_") and c != "val_loss"]
+
+
 def plot(df: pd.DataFrame, title: str, smooth: int) -> plt.Figure:
-    panels = {k: v for k, v in PANELS.items() if any(c in df for c in v[0])}
-    fig, axes = plt.subplots(1, len(panels), figsize=(5.5 * len(panels), 4), squeeze=False)
-    for ax, (name, (cols, log)) in zip(axes[0], panels.items(), strict=True):
+    panels = [("loss", ["train_loss", "val_loss"], True)]
+    panels += [(m, [m], False) for m in val_metrics(df)]
+    panels += [(k, v, False) for k, v in HEALTH.items() if any(c in df for c in v)]
+    fig, axes = plt.subplots(1, len(panels), figsize=(5.2 * len(panels), 4), squeeze=False)
+    for ax, (name, cols, log) in zip(axes[0], panels, strict=True):
         for col in cols:
             if col in df:
-                ax.plot(series(df, col, smooth), label=col, lw=1.2)
+                s = series(df, col, smooth)
+                ax.plot(s.index, s.to_numpy(), label=col, lw=1.2)
+                if col.startswith("val_") and col != "val_loss":  # mark the best epoch
+                    ax.axvline(s.idxmax(), color="grey", lw=0.8, ls="--")
         ax.set(title=name, xlabel="step", yscale="log" if log else "linear")
         ax.grid(alpha=0.3)
-        ax.legend()
+        ax.legend(fontsize=8)
     fig.suptitle(title)
     fig.tight_layout()
     return fig
+
+
+def summary(df: pd.DataFrame) -> str:
+    parts = []
+    for col in ("train_loss", "val_loss"):
+        if col in df:
+            parts.append(f"final {col} {df[col].dropna().iloc[-1]:.4g}")
+    for m in val_metrics(df):
+        s = df[["step", m]].dropna()
+        parts.append(f"best {m} {s[m].max():.4f} at step {int(s.loc[s[m].idxmax(), 'step'])}")
+    steps = int(df["step"].max()) if "step" in df else 0
+    return f"{steps} steps; " + "; ".join(parts)
 
 
 def main() -> None:
@@ -54,10 +78,14 @@ def main() -> None:
     parser.add_argument("--smooth", type=int, default=50, help="rolling window in logged steps")
     args = parser.parse_args()
 
+    df = load_metrics(args.run_dir)
     out = args.output or Path("docs/training") / f"{args.run_dir.name}.png"
     out.parent.mkdir(parents=True, exist_ok=True)
-    plot(load_metrics(args.run_dir), args.run_dir.name, args.smooth).savefig(out, dpi=130)
-    print(out)
+    plot(df, args.run_dir.name, args.smooth).savefig(out, dpi=130)
+    print(
+        f"`{args.run_dir.name}`: {summary(df)}\n\n"
+        f"![{out.stem}](https://github.com/<owner>/<repo>/blob/<branch>/{out}?raw=true)"
+    )
 
 
 if __name__ == "__main__":
