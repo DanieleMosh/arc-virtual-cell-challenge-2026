@@ -31,7 +31,13 @@ from vcc26.holdout import HoldoutSpec, build
 from vcc26.model import DeltaMLP, masked_pearson
 from vcc26.predict import blocks, write_prediction
 from vcc26.predictor import predictor
-from vcc26.pseudobulk import Pseudobulk, PseudobulkTable, from_h5
+from vcc26.pseudobulk import (
+    Pseudobulk,
+    PseudobulkTable,
+    agreement,
+    from_h5,
+    from_replogle_bulk,
+)
 from vcc26.sampling import SampledSets
 from vcc26.scoring import with_controls
 from vcc26.signatures import Signatures, combine, file_means
@@ -382,9 +388,11 @@ def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
     assert torch.allclose(masked_pearson(a, b, keep), torch.ones(1)), "masked_pearson"
 
     table_path, esm_path = planted_files(tmp)
-    torch.manual_seed(SEED)
+    torch.manual_seed(123)
     data = PseudobulkDataModule(table_path, esm_path, fold=1, batch_size=32)
     data.setup()
+    assert torch.random.initial_seed() == 123, "loading features reset the training seed"
+    torch.manual_seed(SEED)
     model = DeltaMLP(data.n_features, len(data.genes), hidden=64, rank=8, dropout=0.0, lr=3e-3)
     trainer = fit(model, data, tmp / "runs", "planted", max_steps=300, settings={"seed": SEED})
     pearson = float(trainer.callback_metrics["val_pearson"])
@@ -438,6 +446,44 @@ def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -
     diff = abs(silent(controls, 1) - controls).tocoo()
     assert set(diff.col[diff.data != 0].tolist()) == {1}, "a silent model moved other genes"
     assert abs(silent(controls, None) - controls).nnz == 0, "a target off the axis moved cells"
+
+
+def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
+    """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
+    # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
+    # plus one the model axis lacks. BBB has two guide rows; CCC has too few cells to keep.
+    symbols = ["AAA", "BBB", "BBB", "DDD", "EEE", "OTHER"]
+    control = np.array([4.0, 5.0, 5.0, 8.0, 2.0, 1.0])
+    knocked = control * np.array([1.0, 0.1, 0.1, 1.0, 2.0, 1.0])  # BBB /10, EEE x2
+    x = np.vstack([control, control, knocked, knocked * 1.5, control, np.full(6, np.nan)])
+    obs = pd.DataFrame(
+        {"num_cells_filtered": [30.0, 10.0, 40.0, 20.0, 5.0, np.nan]},
+        index=[
+            "1_non-targeting_non-targeting_non-targeting",
+            "2_non-targeting_non-targeting_non-targeting",
+            "3_BBB_P1_ENSG01",
+            "4_BBB_P2_ENSG01",
+            "5_CCC_P1P2_ENSG02",
+            "6_FFF_P1P2_ENSG03",
+        ],
+    )
+    var = pd.DataFrame({"gene_name": symbols}, index=[f"ENSG{i:02d}" for i in range(6)])
+    path = tmp / "K562_gwps_raw_bulk_01.h5ad"
+    ad.AnnData(X=x.astype(np.float32), obs=obs, var=var).write_h5ad(path)
+
+    bulk = from_replogle_bulk(path, GENES, min_cells=20)
+    assert bulk.context == "K562_gwps_raw_bulk_01" and bulk.targets == ["BBB"], bulk.targets
+    assert bulk.n_cells.tolist() == [60], "guide rows were not merged by cells"
+    assert bulk.measured.tolist() == [True, True, False, True, True, False], bulk.measured
+    assert np.isclose(bulk.control.sum(), 1e4) and np.isclose(bulk.mean.sum(), 1e4), "cp10k"
+    lfc = PseudobulkTable.concat([bulk]).lfc()[0]
+    shift = lfc[[0, 3]].mean()  # the untouched genes carry the compositional shift
+    assert abs(lfc[0] - lfc[3]) < 0.01, f"untouched genes disagree: {lfc}"
+    assert np.isclose(lfc[1] - shift, np.log(0.1), atol=0.05), f"BBB (two symbols summed): {lfc}"
+    assert np.isclose(lfc[4] - shift, np.log(2), atol=0.05), f"EEE: {lfc}"
+    assert lfc[2] == 0 and lfc[5] == 0, "unmeasured genes carry a response"
+    shared, r = agreement(bulk, bulk, min_cells=1)
+    assert shared == 1 and np.isclose(r, 1.0), "a pseudobulk does not agree with itself"
 
 
 def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
@@ -528,6 +574,7 @@ CHECKS = (
     check_holdout_splits_a_context,
     check_model_space_round_trip,
     check_pseudobulk_table_holds_fold_changes,
+    check_replogle_bulk_lands_on_the_model_axis,
     check_residual_pearson_ranks_predictors,
     check_datamodule_serves_unseen_target_folds,
     check_mlp_learns_a_planted_residual,

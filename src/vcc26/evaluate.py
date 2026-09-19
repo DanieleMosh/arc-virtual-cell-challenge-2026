@@ -69,17 +69,31 @@ def predict_generic(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:
     return np.tile(generic(train), (len(targets), 1))
 
 
+class Measured:
+    """Per-target measured responses of a table: the mean fold change across its contexts.
+
+    Computed once (the fold-change table is rows x genes); `get` is then a lookup.
+    """
+
+    def __init__(self, train: PseudobulkTable):
+        self.generic = generic(train)
+        self.targets = set(train.target)
+        self._lfc, self._mask, self._target = train.lfc(), train.mask(), train.target
+
+    def get(self, target: str) -> np.ndarray:
+        """The target's mean measured fold change, the generic where no context measures a gene."""
+        seen = self._target == target
+        if not seen.any():
+            return self.generic
+        weight = self._mask[seen].astype(float)
+        mean = (self._lfc[seen] * weight).sum(0) / np.maximum(weight.sum(0), 1)
+        return np.where(weight.sum(0) > 0, mean, self.generic)
+
+
 def predict_signature(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:
     """The target's mean fold change across the training contexts that had it, else the generic."""
-    lfc, fallback = train.lfc(), generic(train)
-    out = np.tile(fallback, (len(targets), 1))
-    for i, t in enumerate(targets):
-        seen = train.target == t
-        if seen.any():
-            weight = train.mask()[seen].astype(float)
-            mean = (lfc[seen] * weight).sum(0) / np.maximum(weight.sum(0), 1)
-            out[i] = np.where(weight.sum(0) > 0, mean, fallback)
-    return out
+    measured = Measured(train)
+    return np.stack([measured.get(t) for t in targets])
 
 
 def predict_ridge(
