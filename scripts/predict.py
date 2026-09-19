@@ -36,6 +36,11 @@ def main() -> None:
         "--shrink", type=float, default=0.0, help="mlp: cp10k level of half-shrinkage"
     )
     parser.add_argument("--max-abs", type=float, default=None, help="mlp: cap on |log fold change|")
+    parser.add_argument(
+        "--residual",
+        action="store_true",
+        help="mlp: measured responses minus their source's mean response",
+    )
     args = parser.parse_args()
     output = args.output or Path("predictions") / f"{args.baseline}.h5ad"
 
@@ -65,6 +70,7 @@ def main() -> None:
             args.checkpoint,
             seed=args.seed,
             shrink=args.shrink,
+            residual=args.residual,
             **({"max_abs": args.max_abs} if args.max_abs is not None else {}),
         )
     else:

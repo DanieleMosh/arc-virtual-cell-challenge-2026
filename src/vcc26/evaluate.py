@@ -78,13 +78,16 @@ class Measured:
     pseudobulk means is mostly noise, and applied to 400 cells noise gets called significant.
     """
 
-    def __init__(self, train: PseudobulkTable, shrink: float = 0.0):
+    def __init__(self, train: PseudobulkTable, shrink: float = 0.0, residual: bool = False):
         self.generic = generic(train)
         self.targets = set(train.target)
         self._lfc, self._mask, self._target = train.lfc(), train.mask(), train.target
         if shrink > 0:
             level = train.control[train.context]
             self._lfc = self._lfc * (level / (level + shrink))
+        if residual:  # only what is specific to the target: its source's mean response removed
+            self._lfc = self._lfc - context_generic(train)[train.context]
+            self.generic = np.zeros_like(self.generic)
 
     def get(self, target: str) -> np.ndarray:
         """The target's mean measured fold change, the generic where no context measures a gene."""

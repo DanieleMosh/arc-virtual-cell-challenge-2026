@@ -21,10 +21,12 @@ MEASURED ?=
 # mlp: shrink measured fold changes of genes the source barely expresses (cp10k), cap |lfc|
 SHRINK ?= 0
 MAX_ABS ?=
+RESIDUAL ?=
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
            $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
-           $(if $(filter mlp,$(BASELINE)),--shrink $(SHRINK)) $(if $(strip $(MAX_ABS)),--max-abs $(strip $(MAX_ABS)))
+           $(if $(filter mlp,$(BASELINE)),--shrink $(SHRINK)) $(if $(strip $(MAX_ABS)),--max-abs $(strip $(MAX_ABS))) \
+           $(if $(strip $(RESIDUAL)),--residual)
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it

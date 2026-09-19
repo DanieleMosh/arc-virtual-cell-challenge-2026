@@ -33,6 +33,7 @@ def predictor(
     device: str | None = None,
     shrink: float = 0.0,
     max_abs: float = MAX_ABS_LFC,
+    residual: bool = False,
 ):
     run_dir = Path(run_dir)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -48,7 +49,7 @@ def predictor(
     esm = dict(zip(features["names"].astype(str), features["esm"], strict=True))
     if measured is not None and measured.genes != model_genes:
         raise ValueError("the measured table is not on the run's gene axis")
-    responses = Measured(measured, shrink) if measured is not None else None
+    responses = Measured(measured, shrink, residual) if measured is not None else None
     known = responses.targets if responses is not None else set()
 
     cols = gene_columns(model_genes, genes)
