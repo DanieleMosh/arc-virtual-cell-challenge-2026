@@ -11,11 +11,13 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
+import torch
 from scipy.stats import false_discovery_control, mannwhitneyu
 
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL, transfer
 from vcc26.bundle import Bundle
 from vcc26.counts import resample
+from vcc26.data import PseudobulkDataModule
 from vcc26.evaluate import (
     fold_of,
     folds,
@@ -261,7 +263,8 @@ def planted_table(n_targets: int = 60, n_genes: int = 40, n_features: int = 4):
     """
     rng = np.random.default_rng(9)
     genes = [f"G{i}" for i in range(n_genes)]
-    targets = [f"T{i}" for i in range(n_targets)]
+    # The first ten targets are genes on the axis (their own column must be masked out).
+    targets = genes[:10] + [f"T{i}" for i in range(10, n_targets)]
     esm = rng.normal(size=(n_targets, n_features)).astype(np.float32)
     residual = esm @ rng.normal(0, 0.3, size=(n_features, n_genes))
     parts = []
@@ -291,7 +294,7 @@ def check_residual_pearson_ranks_predictors(bundle: Bundle, tmp: Path) -> None:
     assert not table_features(table.rows(np.arange(len(table)) < 2), ["T1"], esm[:1])[1][0]
 
     fold = folds(table)
-    assert fold_of("T3") == fold_of("T3") and len(set(fold)) == 5, "folds"
+    assert fold_of("T13") == fold_of("T13") and len(set(fold)) == 5, "folds"
     for t in set(table.target):
         assert len(set(fold[table.target == t])) == 1, f"target {t} is split across folds"
 
@@ -313,6 +316,58 @@ def check_residual_pearson_ranks_predictors(bundle: Bundle, tmp: Path) -> None:
     rows_a = np.flatnonzero(table.context == 0)
     seen = residual_pearson(predict_signature(other, table.target[rows_a]), table, rows_a)[0]
     assert seen > 0.8, f"signature of a seen target scores {seen}"
+
+
+def planted_files(tmp: Path) -> tuple[Path, Path]:
+    """The planted table and its target features, on disk as training reads them."""
+    table, names, esm = planted_table()
+    table.save(tmp / "planted.npz")
+    torch.save({n: torch.from_numpy(v) for n, v in zip(names, esm, strict=True)}, tmp / "esm.pt")
+    return tmp / "planted.npz", tmp / "esm.pt"
+
+
+def check_datamodule_serves_unseen_target_folds(bundle: Bundle, tmp: Path) -> None:
+    """Training batches carry residuals and masks; validation targets never train."""
+    table_path, esm_path = planted_files(tmp)
+    table = PseudobulkTable.load(table_path)
+    dm = PseudobulkDataModule(table_path, esm_path, fold=1, batch_size=16)
+    dm.setup()
+    assert len(dm.train) + len(dm.val) == len(table) and len(dm.val) > 0, "rows lost"
+    fit = folds(dm.table) != 1
+    assert not set(dm.table.target[fit]) & set(dm.table.target[~fit]), (
+        "targets leak across the fold"
+    )
+
+    batch = next(iter(dm.train_dataloader()))
+    n_genes = len(table.genes)
+    shapes = {k: tuple(v.shape[1:]) for k, v in batch.items()}
+    assert shapes == {
+        "pert_feat": (dm.n_features,),
+        "target_expr": (1,),
+        "pert_idx": (),
+        "ctx": (),
+        "y": (n_genes,),
+        "mask": (n_genes,),
+        "w": (),
+        "offset": (n_genes,),
+    }, shapes
+    assert batch["y"].dtype == torch.float32 and batch["mask"].dtype == torch.bool, "dtypes"
+    everything = dm.train.tensors
+    on_axis = everything["pert_idx"] >= 0
+    assert on_axis.any(), "some targets sit on the gene axis"
+    rows = torch.nonzero(on_axis).ravel()
+    assert not everything["mask"][rows, everything["pert_idx"][rows]].any(), (
+        "target gene not masked"
+    )
+    assert everything["mask"].sum() == everything["mask"].numel() - on_axis.sum(), "mask elsewhere"
+    lfc = dm.table.lfc()[fit]
+    assert np.allclose(everything["y"].numpy() + dm.generic[None, :], lfc, atol=1e-5), "residual"
+
+    held = PseudobulkDataModule(
+        table_path, esm_path, fold=None, exclude=("ctxA",), drop_targets=("T20",)
+    )
+    held.setup()
+    assert len(held.val) == 0 and len(held.train) == len(table) // 2 - 1, "exclude / drop_targets"
 
 
 def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
@@ -404,6 +459,7 @@ CHECKS = (
     check_model_space_round_trip,
     check_pseudobulk_table_holds_fold_changes,
     check_residual_pearson_ranks_predictors,
+    check_datamodule_serves_unseen_target_folds,
     check_transfer_moves_cells_by_the_signature,
 )
 
