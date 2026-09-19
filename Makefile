@@ -32,10 +32,18 @@ REPLOGLE_FILES = k562_gwps.h5 k562.h5 rpe1.h5 jurkat.h5 hepg2.h5
 SUPPORT_SET_FILES = competition_train.h5 $(REPLOGLE_FILES) \
                     ESM2_pert_features.pt starter.toml gene_names.csv
 RUN_DIR ?= models/runs
-# state: Arc's VCC recipe (512-cell sets, 8-layer backbone) | state_sm: the paper's small variant
+# mlp: the pseudobulk MLP (needs `make pseudobulk`) | state: Arc's VCC recipe (512-cell sets,
+# 8-layer backbone) | state_sm: the paper's small variant
 MODEL ?= state
+ifeq ($(MODEL),mlp)
+RUN_NAME ?= mlp--esm2-lfc--s0
+MAX_STEPS ?= 3000
+else
 RUN_NAME ?= $(subst _,-,$(MODEL))--esm2-40k--s42
 MAX_STEPS ?= 40000
+endif
+# The models' training table: one (context, target) pseudobulk per row, as fold changes.
+PSEUDOBULK ?= models/pseudobulk/support.npz
 
 setup: ## Install the environment, the vcc CLI and the cell-eval2 scorer
 	uv sync
@@ -89,8 +97,6 @@ signatures: ## Build $(SUPPORT_SET) perturbation signatures into models/signatur
 		$(if $(UNSEEN),--drop-targets data/holdout-$(EXCLUDE)/pert_counts.csv) \
 		-o models/signatures/$(if $(EXCLUDE),not-$(EXCLUDE)$(if $(UNSEEN),-unseen),all).npz
 
-# The models' training table: one (context, target) pseudobulk per row, as fold changes.
-PSEUDOBULK ?= models/pseudobulk/support.npz
 pseudobulk: ## Build the pseudobulk response table of $(SUPPORT_SET) into $(PSEUDOBULK)
 	uv run scripts/build_pseudobulk.py \
 		$(addsuffix .h5,$(addprefix $(SUPPORT_SET)/,$(SUPPORT_CONTEXTS))) -o $(PSEUDOBULK)
@@ -109,10 +115,17 @@ support-set: ## Download and unpack Arc's training support set into $(SUPPORT_SE
 		$(addprefix competition_support_set/,$(SUPPORT_SET_FILES))
 	uv run scripts/mark_log1p.py $(addprefix $(SUPPORT_SET)/,$(REPLOGLE_FILES))
 
+ifeq ($(MODEL),mlp)
+train: ## Train the pseudobulk MLP on $(PSEUDOBULK) into $(RUN_DIR)/$(RUN_NAME); tracks to $$MLFLOW_TRACKING_URI
+	uv run --extra train scripts/train_mlp.py --table $(PSEUDOBULK) \
+		--esm $(SUPPORT_SET)/ESM2_pert_features.pt --output-dir $(RUN_DIR) --name $(RUN_NAME) \
+		--max-steps $(MAX_STEPS) $(TRAIN_ARGS)
+else
 train: ## Train STATE ($(MODEL) + ESM-2 features) into $(RUN_DIR)/$(RUN_NAME); tracks to $$MLFLOW_TRACKING_URI
 	uv run --extra state --extra train scripts/train_state.py --support-set $(SUPPORT_SET) \
 		--output-dir $(RUN_DIR) --name $(RUN_NAME) --model $(MODEL) --max-steps $(MAX_STEPS) \
 		$(TRAIN_ARGS)
+endif
 
 plot: ## Plot the training curves of $(RUN_DIR)/$(RUN_NAME) into docs/training/
 	uv run --extra train scripts/plot_metrics.py $(RUN_DIR)/$(RUN_NAME)

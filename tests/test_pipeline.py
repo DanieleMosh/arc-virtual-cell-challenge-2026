@@ -28,6 +28,7 @@ from vcc26.evaluate import (
 )
 from vcc26.features import table_features
 from vcc26.holdout import HoldoutSpec, build
+from vcc26.model import DeltaMLP, masked_pearson
 from vcc26.predict import blocks, write_prediction
 from vcc26.pseudobulk import Pseudobulk, PseudobulkTable, from_h5
 from vcc26.sampling import SampledSets
@@ -43,6 +44,7 @@ from vcc26.state import (
     to_model_space,
     write_predict_toml,
 )
+from vcc26.training import fit
 
 GENES = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"]
 PERTS = {"BBB": 5, "DDD": 4, "ZZZ": 3}  # ZZZ is off the gene axis on purpose
@@ -370,6 +372,39 @@ def check_datamodule_serves_unseen_target_folds(bundle: Bundle, tmp: Path) -> No
     assert len(held.val) == 0 and len(held.train) == len(table) // 2 - 1, "exclude / drop_targets"
 
 
+def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
+    """A short fit on the planted table generalises to unseen targets and reloads intact."""
+    a, b = torch.tensor([[1.0, 2.0, 3.0, 9.0]]), torch.tensor([[2.0, 4.0, 6.0, -5.0]])
+    keep = torch.tensor([[True, True, True, False]])
+    assert torch.allclose(masked_pearson(a, b, keep), torch.ones(1)), "masked_pearson"
+
+    table_path, esm_path = planted_files(tmp)
+    torch.manual_seed(SEED)
+    data = PseudobulkDataModule(table_path, esm_path, fold=1, batch_size=32)
+    data.setup()
+    model = DeltaMLP(data.n_features, len(data.genes), hidden=64, rank=8, dropout=0.0, lr=3e-3)
+    trainer = fit(model, data, tmp / "runs", "planted", max_steps=300, settings={"seed": SEED})
+    pearson = float(trainer.callback_metrics["val_pearson"])
+    assert pearson > 0.8, f"val_pearson {pearson} on unseen targets of a learnable table"
+
+    run = tmp / "runs" / "planted"
+    for name in ("genes.txt", "generic.npy", "features.npz", "run.toml", "checkpoints/best.ckpt"):
+        assert (run / name).exists(), f"run directory lacks {name}"
+    assert (run / "genes.txt").read_text().split() == data.genes, "gene axis"
+    metrics = pd.read_csv(run / "version_0" / "metrics.csv")
+    losses = metrics["train_loss"].dropna().to_numpy()
+    assert losses[-1] < 0.2 * losses[0], f"training loss {losses[0]} -> {losses[-1]}"
+
+    reloaded = DeltaMLP.load_from_checkpoint(run / "checkpoints" / "best.ckpt", map_location="cpu")
+    reloaded.eval()
+    batch = next(iter(data.val_dataloader()))
+    with torch.no_grad():
+        score = masked_pearson(
+            reloaded(batch) + batch["offset"], batch["y"] + batch["offset"], batch["mask"]
+        ).mean()
+    assert score > 0.8, f"reloaded checkpoint scores {float(score)}"
+
+
 def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
     """Signatures recover a planted response, and transfer applies it through the count model."""
     n = N_PLANTED
@@ -460,6 +495,7 @@ CHECKS = (
     check_pseudobulk_table_holds_fold_changes,
     check_residual_pearson_ranks_predictors,
     check_datamodule_serves_unseen_target_folds,
+    check_mlp_learns_a_planted_residual,
     check_transfer_moves_cells_by_the_signature,
 )
 
