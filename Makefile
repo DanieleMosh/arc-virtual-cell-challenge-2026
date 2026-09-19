@@ -14,8 +14,13 @@ SCALE ?= 1.0
 STATE_REPO ?= arcinstitute/st-x-replogle-full
 STATE_RUN ?= k562_0.99
 MODEL_DIR ?= models/$(notdir $(STATE_REPO))/$(STATE_RUN)
-# checkpoint under $(MODEL_DIR)/checkpoints/
+# checkpoint under $(MODEL_DIR)/checkpoints/ (an mlp run defaults to its best.ckpt if it validated)
 CKPT ?= final.ckpt
+# mlp: a pseudobulk table whose targets take their measured response instead of the model's
+MEASURED ?=
+MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
+           $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
+           $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED)))
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it
@@ -67,9 +72,9 @@ predict: ## Build $(PRED).h5ad with the STATE model in $(MODEL_DIR)
 		$(if $(strip $(SPACE)),--space $(strip $(SPACE))) \
 		$(if $(strip $(TARGET_SUM)),--target-sum $(strip $(TARGET_SUM)))
 else
-predict: ## Build $(PRED).h5ad with the chosen BASELINE (control | knockdown | transfer)
+predict: ## Build $(PRED).h5ad with the chosen BASELINE (control | knockdown | transfer | mlp)
 	uv run scripts/predict.py $(BASELINE) --data $(DATA) -o $(PRED).h5ad \
-		--signatures $(SIGNATURES) --scale $(SCALE)
+		--signatures $(SIGNATURES) --scale $(SCALE) $(MLP_ARGS)
 endif
 
 prep: ## Validate and package $(PRED).h5ad into $(PRED).vcc

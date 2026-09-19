@@ -1,7 +1,7 @@
 """Fit a `DeltaModel` and leave a self-contained run directory behind.
 
-`<run>/checkpoints/{best,last}.ckpt` (best by `val_pearson`; without a validation fold only
-`last`), `<run>/version_0/metrics.csv`, and what prediction needs without the training data:
+`<run>/checkpoints/final.ckpt` and, with a validation fold, `best.ckpt` (by `val_pearson`);
+`<run>/version_0/metrics.csv`; and what prediction needs without the training data:
 `genes.txt` (the model's gene axis), `generic.npy` (the mean response the residual rides on),
 `features.npz` (the reduced ESM-2 table, so any gene symbol can be predicted) and `run.toml`.
 Runs on CUDA when there is one; MLflow tracks the run when `MLFLOW_TRACKING_URI` is set.
@@ -54,12 +54,8 @@ def fit(
     run_dir = Path(output_dir) / name
     save_run(run_dir, data, settings or {})
     validate = len(data.val) > 0
-    checkpoint = ModelCheckpoint(
-        dirpath=run_dir / "checkpoints",
-        filename="best",
-        monitor="val_pearson" if validate else None,
-        mode="max",
-        save_last=True,
+    best = ModelCheckpoint(
+        dirpath=run_dir / "checkpoints", filename="best", monitor="val_pearson", mode="max"
     )
     steps_per_epoch = max(1, -(-len(data.train) // data.batch_size))
     torch.set_float32_matmul_precision("high")
@@ -71,8 +67,10 @@ def fit(
         limit_val_batches=1.0 if validate else 0,
         log_every_n_steps=min(10, steps_per_epoch),
         logger=loggers(Path(output_dir), name, experiment),
-        callbacks=[checkpoint],
+        callbacks=[best] if validate else [],
+        enable_checkpointing=validate,
         enable_progress_bar=False,
     )
     trainer.fit(model, datamodule=data)
+    trainer.save_checkpoint(run_dir / "checkpoints" / "final.ckpt")
     return trainer
