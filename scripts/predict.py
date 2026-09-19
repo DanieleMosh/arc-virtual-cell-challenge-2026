@@ -2,7 +2,7 @@
 
 Usage: uv run scripts/predict.py <control|knockdown|transfer|mlp> [--data DIR] [-o OUT.h5ad]
            [--signatures NPZ] [--run DIR] [--checkpoint FILE] [--measured TABLE.npz]
-           [--scale S]
+           [--scale S] [--residual]
 
 `transfer` needs signatures built by scripts/build_signatures.py. `mlp` needs a run
 directory trained by scripts/train_mlp.py; with `--measured` (a pseudobulk table), targets
@@ -32,10 +32,6 @@ def main() -> None:
     parser.add_argument("--checkpoint", default=None, help="mlp: file under checkpoints/")
     parser.add_argument("--measured", type=Path, default=None, help="mlp: pseudobulk table")
     parser.add_argument("--scale", type=float, default=1.0)
-    parser.add_argument(
-        "--shrink", type=float, default=0.0, help="mlp: cp10k level of half-shrinkage"
-    )
-    parser.add_argument("--max-abs", type=float, default=None, help="mlp: cap on |log fold change|")
     parser.add_argument(
         "--residual",
         action="store_true",
@@ -69,9 +65,7 @@ def main() -> None:
             measured,
             args.checkpoint,
             seed=args.seed,
-            shrink=args.shrink,
             residual=args.residual,
-            **({"max_abs": args.max_abs} if args.max_abs is not None else {}),
         )
     else:
         perturb = BASELINES[args.baseline]

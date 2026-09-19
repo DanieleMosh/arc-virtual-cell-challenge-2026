@@ -72,20 +72,17 @@ def predict_generic(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:
 class Measured:
     """Per-target measured responses of a table: the mean fold change across its contexts.
 
-    Computed once (the fold-change table is rows x genes); `get` is then a lookup. `shrink`
-    (counts per 10k) pulls a gene's fold change toward zero where the source context barely
-    expresses it, `x * c / (c + shrink)` with `c` its control level: a log ratio of two small
-    pseudobulk means is mostly noise, and applied to 400 cells noise gets called significant.
+    Computed once (the fold-change table is rows x genes); `get` is then a lookup. With
+    `residual`, each response has its source context's mean response removed, leaving only
+    what is specific to the target — for a context whose common response is unlike the
+    source's, the shared part is what would be transferred wrongly for every target.
     """
 
-    def __init__(self, train: PseudobulkTable, shrink: float = 0.0, residual: bool = False):
+    def __init__(self, train: PseudobulkTable, residual: bool = False):
         self.generic = generic(train)
         self.targets = set(train.target)
         self._lfc, self._mask, self._target = train.lfc(), train.mask(), train.target
-        if shrink > 0:
-            level = train.control[train.context]
-            self._lfc = self._lfc * (level / (level + shrink))
-        if residual:  # only what is specific to the target: its source's mean response removed
+        if residual:
             self._lfc = self._lfc - context_generic(train)[train.context]
             self.generic = np.zeros_like(self.generic)
 

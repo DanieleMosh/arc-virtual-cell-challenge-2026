@@ -18,14 +18,11 @@ MODEL_DIR ?= models/$(notdir $(STATE_REPO))/$(STATE_RUN)
 CKPT ?= final.ckpt
 # mlp: a pseudobulk table whose targets take their measured response instead of the model's
 MEASURED ?=
-# mlp: shrink measured fold changes of genes the source barely expresses (cp10k), cap |lfc|
-SHRINK ?= 0
-MAX_ABS ?=
+# mlp: RESIDUAL=1 transfers measured responses without their source's mean response
 RESIDUAL ?=
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
            $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
-           $(if $(filter mlp,$(BASELINE)),--shrink $(SHRINK)) $(if $(strip $(MAX_ABS)),--max-abs $(strip $(MAX_ABS))) \
            $(if $(strip $(RESIDUAL)),--residual)
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct

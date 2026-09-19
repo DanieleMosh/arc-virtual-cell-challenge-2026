@@ -5,7 +5,8 @@ fold change from its ESM-2 features and its expression in those very cells; the 
 generic response is added; the result is applied to the cells as rate factors through the
 count model, library preserved; last, the target's own gene is thinned to the CRISPRi
 residual (the models do not learn it — the loss masks it out). Where `measured` holds the
-target (another context perturbed it), that measured response is used instead of the model's.
+target (another context perturbed it), that measured response is used instead of the model's
+(`residual`: without its source context's mean response).
 Genes off the model's axis, and targets the run cannot featurise, keep the generic response.
 """
 
@@ -16,7 +17,7 @@ import scipy.sparse as sp
 import torch
 
 from vcc26.baselines import KNOCKDOWN_RESIDUAL
-from vcc26.counts import MAX_ABS_LFC, rates, resample
+from vcc26.counts import rates, resample
 from vcc26.evaluate import Measured
 from vcc26.model import DeltaMLP
 from vcc26.pseudobulk import TARGET_SUM, PseudobulkTable
@@ -31,8 +32,6 @@ def predictor(
     checkpoint: str | None = None,
     seed: int = 0,
     device: str | None = None,
-    shrink: float = 0.0,
-    max_abs: float = MAX_ABS_LFC,
     residual: bool = False,
 ):
     run_dir = Path(run_dir)
@@ -49,7 +48,7 @@ def predictor(
     esm = dict(zip(features["names"].astype(str), features["esm"], strict=True))
     if measured is not None and measured.genes != model_genes:
         raise ValueError("the measured table is not on the run's gene axis")
-    responses = Measured(measured, shrink, residual) if measured is not None else None
+    responses = Measured(measured, residual) if measured is not None else None
     known = responses.targets if responses is not None else set()
 
     cols = gene_columns(model_genes, genes)
@@ -77,7 +76,7 @@ def predictor(
         lfc[cols[present]] = response(target, np.log1p(TARGET_SUM * on_target / total))[present]
         if gene_idx is not None:
             lfc[gene_idx] = 0.0
-        out = resample(x, rates(lfc, scale, max_abs), rng)
+        out = resample(x, rates(lfc, scale), rng)
         if gene_idx is None:
             return out
         knockdown = np.ones(len(genes))
