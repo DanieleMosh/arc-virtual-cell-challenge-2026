@@ -195,7 +195,7 @@ def check_model_space_round_trip(bundle: Bundle, tmp: Path) -> None:
 
 
 def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
-    """Signatures recover a planted response, and transfer applies it in log-CP10k space."""
+    """Signatures recover a planted response, and transfer applies it through the count model."""
     rng = np.random.default_rng(3)
     n = 60
     half = rng.integers(5, 40, size=(n // 2, len(GENES))).astype(np.float64)
