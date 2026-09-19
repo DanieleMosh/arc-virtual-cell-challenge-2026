@@ -11,9 +11,11 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
+from scipy.stats import false_discovery_control, mannwhitneyu
 
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL, transfer
 from vcc26.bundle import Bundle
+from vcc26.counts import resample
 from vcc26.holdout import HoldoutSpec, build
 from vcc26.predict import blocks, write_prediction
 from vcc26.sampling import SampledSets
@@ -240,7 +242,57 @@ def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> No
     )
 
 
+def synthetic_controls(rng: np.random.Generator, n_cells: int, n_genes: int) -> sp.csr_matrix:
+    """Poisson counts with gene means from 0.02 to 50 per cell and a spread of cell depths."""
+    gene_mean = np.geomspace(0.02, 50, n_genes)
+    depth = rng.lognormal(0, 0.3, size=n_cells)
+    return sp.csr_matrix(rng.poisson(depth[:, None] * gene_mean[None, :]).astype(np.float32))
+
+
+def called(a: np.ndarray, b: np.ndarray, alpha: float = 0.05) -> int:
+    """Genes a rank test calls different between two cell groups, after BH — the scorer's view."""
+    keep = (a.std(0) > 0) | (b.std(0) > 0)
+    p = mannwhitneyu(a[:, keep], b[:, keep], axis=0).pvalue
+    return int((false_discovery_control(p) < alpha).sum())
+
+
+def check_resample_keeps_the_noise(bundle: Bundle, tmp: Path) -> None:
+    """The count model is unbiased at every expression level and adds no false DE genes."""
+    rng = np.random.default_rng(5)
+    n_genes = 400
+    x = synthetic_controls(rng, 600, n_genes)
+    assert abs(resample(x, np.ones(n_genes), rng) - x).nnz == 0, "rate 1 is not the identity"
+
+    planted = np.tile([0.25, 0.6, 1.22, 3.0], n_genes // 4)
+    y = resample(x, planted, np.random.default_rng(SEED), keep_library=False)
+    again = resample(x, planted, np.random.default_rng(SEED), keep_library=False)
+    assert abs(y - again).nnz == 0, "same seed, different cells"
+    assert np.array_equal(y.data, np.rint(y.data)) and y.data.min() > 0, "not integer counts"
+    before, after = np.asarray(x.sum(0)).ravel(), np.asarray(y.sum(0)).ravel()
+    for f in np.unique(planted):
+        for lo, hi in ((0, 100), (100, 250), (250, 400)):  # ~0.02-0.14, 0.14-2.7, 2.7-50 per cell
+            genes = np.flatnonzero(planted == f)
+            genes = genes[(genes >= lo) & (genes < hi)]
+            total = before[genes].sum()
+            se = np.sqrt((f * (1 - f) if f < 1 else f - 1) / total)
+            realized = after[genes].sum() / total
+            assert abs(realized - f) < 4 * se, f"rate {f} on genes {lo}-{hi}: realized {realized}"
+
+    kept = resample(x, planted, np.random.default_rng(SEED))
+    assert abs(kept.sum() / x.sum() - 1) < 0.02, "keep_library let the library drift"
+
+    # A null effect (there and back) must look like controls to the scorer's rank test, where
+    # rounding a smooth profile — what the STATE path did — calls a large share of the genes.
+    held, ref = x[:300], x[300:].toarray()
+    null = resample(resample(held, planted, rng, False), 1 / planted, rng, False).toarray()
+    assert called(null, ref) <= 0.01 * n_genes, f"null effect called {called(null, ref)} genes"
+    depth = np.asarray(held.sum(1))
+    smooth = np.rint(depth * (ref.sum(0) / ref.sum())[None, :])
+    assert called(smooth, ref) > 0.2 * n_genes, "the rounding artifact this guards against is gone"
+
+
 CHECKS = (
+    check_resample_keeps_the_noise,
     check_control_is_identity,
     check_knockdown_touches_only_the_target,
     check_merge_counts_places_columns,
