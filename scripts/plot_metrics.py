@@ -82,7 +82,10 @@ def main() -> None:
     out = args.output or Path("docs/training") / f"{args.run_dir.name}.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     plot(df, args.run_dir.name, args.smooth).savefig(out, dpi=130)
-    print(f"`{args.run_dir.name}`: {summary(df)}\n\n![{out.stem}]({out})")
+    print(
+        f"`{args.run_dir.name}`: {summary(df)}\n\n"
+        f"![{out.stem}](https://github.com/<owner>/<repo>/blob/<branch>/{out}?raw=true)"
+    )
 
 
 if __name__ == "__main__":

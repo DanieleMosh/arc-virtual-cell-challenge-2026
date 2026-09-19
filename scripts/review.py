@@ -119,7 +119,7 @@ def main() -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     plot(summary, baseline, entry, args.run, args.round).savefig(out, dpi=130)
     print(markdown(summary, baseline, entry))
-    print(f"\n![{out.stem}]({out})")
+    print(f"\n![{out.stem}](https://github.com/<owner>/<repo>/blob/<branch>/{out}?raw=true)")
 
 
 if __name__ == "__main__":

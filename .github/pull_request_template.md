@@ -7,12 +7,13 @@
 
 `<run>`: <!-- summary line -->
 
-![training](docs/training/<run>.png)
+![training](https://github.com/DanieleMosh/arc-virtual-cell-challenge-2026/blob/<branch>/docs/training/<run>.png?raw=true)
 
 ## Results (required for any PR that trains, tunes or submits a model)
 
 <!-- `make review ROUND=holdout-<ctx> CANDIDATES="control <yardstick> <this PR's model>" [ENTRY=<entry id>]`
-     Commit the PNG it writes under docs/results/ and paste its two tables here. Keep the
+     Commit the PNG it writes under docs/results/ and paste its two tables here. Images in PR text only
+     render as blob URLs of the committed file (the form below); relative paths stay blank. Keep the
      candidates paired on the same holdout; `control` is the floor every model must beat.
      Leaderboard scores go here, never in tracked files. Say what varies in the intervals
      (targets) and, for a trained model, over how many seeds the number held. -->
@@ -20,7 +21,7 @@
 | candidate | pds | mse | fid | reach | jac | nmae | overall |
 |---|---|---|---|---|---|---|---|
 
-![results](docs/results/<round>--<model>.png)
+![results](https://github.com/DanieleMosh/arc-virtual-cell-challenge-2026/blob/<branch>/docs/results/<round>--<model>.png?raw=true)
 
 **Reading:** <!-- one or two sentences: which metric moved, whether the paired interval excludes 0, what it costs. -->
 
