@@ -155,7 +155,7 @@ train: ## Train STATE ($(MODEL) + ESM-2 features) into $(RUN_DIR)/$(RUN_NAME); t
 		$(TRAIN_ARGS)
 endif
 
-plot: ## Plot the training curves of $(RUN_DIR)/$(RUN_NAME) into docs/training/
+plot: ## Training curves + summary line of $(RUN_DIR)/$(RUN_NAME) -> docs/training/$(RUN_NAME).png
 	uv run --extra train scripts/plot_metrics.py $(RUN_DIR)/$(RUN_NAME)
 
 test: ## Run the pipeline invariant checks (no data needed)

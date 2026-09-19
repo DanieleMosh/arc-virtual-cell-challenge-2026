@@ -1,5 +1,14 @@
 <!-- What changes and why, in a few lines. -->
 
+## Training (required for any PR that trains a model)
+
+<!-- `make plot RUN_NAME=<run>` -> docs/training/<run>.png (train/val loss, each val_* metric with its
+     best step) + the summary line it prints. Commit the PNG; state seeds and the spread of the validation number. -->
+
+`<run>`: <!-- summary line -->
+
+![training](docs/training/<run>.png)
+
 ## Results (required for any PR that trains, tunes or submits a model)
 
 <!-- `make review ROUND=holdout-<ctx> CANDIDATES="control <yardstick> <this PR's model>" [ENTRY=<entry id>]`

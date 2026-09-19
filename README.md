@@ -305,6 +305,9 @@ upload (`--dry-run` to only validate).
   baseline is the sampled cells untouched; a baseline only changes what it claims to).
   It builds its own synthetic bundle, so it needs no downloaded data.
 - Model code lives in `src/vcc26/`; one-off tooling in `scripts/`.
+- **Every PR that trains a model carries its training curves**: `make plot RUN_NAME=<run>` →
+  `docs/training/<run>.png` (train/val loss, every `val_*` metric with its best step) plus the summary
+  line it prints. Any architecture: the plot reads the Lightning CSV and picks metrics up by prefix.
 - **Every PR that trains, tunes or submits a model carries its results review**: `make review
   ROUND=holdout-<ctx> CANDIDATES="control <yardstick> <model>" [ENTRY=<entry id>]` renders
   `docs/results/<round>--<model>.png` (committed) and prints the two tables the PR template asks
