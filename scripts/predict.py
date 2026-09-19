@@ -32,6 +32,10 @@ def main() -> None:
     parser.add_argument("--checkpoint", default=None, help="mlp: file under checkpoints/")
     parser.add_argument("--measured", type=Path, default=None, help="mlp: pseudobulk table")
     parser.add_argument("--scale", type=float, default=1.0)
+    parser.add_argument(
+        "--shrink", type=float, default=0.0, help="mlp: cp10k level of half-shrinkage"
+    )
+    parser.add_argument("--max-abs", type=float, default=None, help="mlp: cap on |log fold change|")
     args = parser.parse_args()
     output = args.output or Path("predictions") / f"{args.baseline}.h5ad"
 
@@ -54,7 +58,14 @@ def main() -> None:
             f"{len(bundle.perts)} bundle targets take a measured response, the rest the model's"
         )
         perturb = predictor(
-            args.run, bundle.genes, args.scale, measured, args.checkpoint, seed=args.seed
+            args.run,
+            bundle.genes,
+            args.scale,
+            measured,
+            args.checkpoint,
+            seed=args.seed,
+            shrink=args.shrink,
+            **({"max_abs": args.max_abs} if args.max_abs is not None else {}),
         )
     else:
         perturb = BASELINES[args.baseline]

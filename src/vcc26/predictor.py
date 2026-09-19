@@ -16,7 +16,7 @@ import scipy.sparse as sp
 import torch
 
 from vcc26.baselines import KNOCKDOWN_RESIDUAL
-from vcc26.counts import rates, resample
+from vcc26.counts import MAX_ABS_LFC, rates, resample
 from vcc26.evaluate import Measured
 from vcc26.model import DeltaMLP
 from vcc26.pseudobulk import TARGET_SUM, PseudobulkTable
@@ -31,6 +31,8 @@ def predictor(
     checkpoint: str | None = None,
     seed: int = 0,
     device: str | None = None,
+    shrink: float = 0.0,
+    max_abs: float = MAX_ABS_LFC,
 ):
     run_dir = Path(run_dir)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -46,7 +48,7 @@ def predictor(
     esm = dict(zip(features["names"].astype(str), features["esm"], strict=True))
     if measured is not None and measured.genes != model_genes:
         raise ValueError("the measured table is not on the run's gene axis")
-    responses = Measured(measured) if measured is not None else None
+    responses = Measured(measured, shrink) if measured is not None else None
     known = responses.targets if responses is not None else set()
 
     cols = gene_columns(model_genes, genes)
@@ -74,7 +76,7 @@ def predictor(
         lfc[cols[present]] = response(target, np.log1p(TARGET_SUM * on_target / total))[present]
         if gene_idx is not None:
             lfc[gene_idx] = 0.0
-        out = resample(x, rates(lfc, scale), rng)
+        out = resample(x, rates(lfc, scale, max_abs), rng)
         if gene_idx is None:
             return out
         knockdown = np.ones(len(genes))

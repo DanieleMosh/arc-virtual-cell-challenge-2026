@@ -72,13 +72,19 @@ def predict_generic(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:
 class Measured:
     """Per-target measured responses of a table: the mean fold change across its contexts.
 
-    Computed once (the fold-change table is rows x genes); `get` is then a lookup.
+    Computed once (the fold-change table is rows x genes); `get` is then a lookup. `shrink`
+    (counts per 10k) pulls a gene's fold change toward zero where the source context barely
+    expresses it, `x * c / (c + shrink)` with `c` its control level: a log ratio of two small
+    pseudobulk means is mostly noise, and applied to 400 cells noise gets called significant.
     """
 
-    def __init__(self, train: PseudobulkTable):
+    def __init__(self, train: PseudobulkTable, shrink: float = 0.0):
         self.generic = generic(train)
         self.targets = set(train.target)
         self._lfc, self._mask, self._target = train.lfc(), train.mask(), train.target
+        if shrink > 0:
+            level = train.control[train.context]
+            self._lfc = self._lfc * (level / (level + shrink))
 
     def get(self, target: str) -> np.ndarray:
         """The target's mean measured fold change, the generic where no context measures a gene."""
