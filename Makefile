@@ -1,4 +1,4 @@
-.PHONY: setup data verify predict prep submit state-model support-set train plot holdout signatures score test lint fmt
+.PHONY: setup data verify predict prep submit state-model support-set train plot holdout signatures pseudobulk score test lint fmt
 
 # validation | final | holdout-<context> (see `make holdout`)
 ROUND ?= validation
@@ -88,6 +88,12 @@ signatures: ## Build $(SUPPORT_SET) perturbation signatures into models/signatur
 		$(addsuffix .h5,$(addprefix $(SUPPORT_SET)/,$(filter-out $(EXCLUDE),$(SUPPORT_CONTEXTS)))) \
 		$(if $(UNSEEN),--drop-targets data/holdout-$(EXCLUDE)/pert_counts.csv) \
 		-o models/signatures/$(if $(EXCLUDE),not-$(EXCLUDE)$(if $(UNSEEN),-unseen),all).npz
+
+# The models' training table: one (context, target) pseudobulk per row, as fold changes.
+PSEUDOBULK ?= models/pseudobulk/support.npz
+pseudobulk: ## Build the pseudobulk response table of $(SUPPORT_SET) into $(PSEUDOBULK)
+	uv run scripts/build_pseudobulk.py \
+		$(addsuffix .h5,$(addprefix $(SUPPORT_SET)/,$(SUPPORT_CONTEXTS))) -o $(PSEUDOBULK)
 
 score: ## Score $(PRED).h5ad against $(DATA)/real.h5ad with cell-eval2, on the leaderboard's scale
 	uv run scripts/score.py $(PRED).h5ad --data $(DATA)
