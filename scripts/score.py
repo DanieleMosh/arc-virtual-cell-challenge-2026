@@ -2,7 +2,7 @@
 
 Usage: uv run scripts/score.py PRED.h5ad --data data/holdout-<ctx> [-o PRED.scores]
 
-Prints the scored table: one row per metric, `from_baseline` is the leaderboard's scale
+Prints the scored table: one row per metric, `from_replicate` is the leaderboard's scale
 (0 = the context's mean-response baseline, 1 = a replicate). See `vcc26.scoring`.
 """
 
