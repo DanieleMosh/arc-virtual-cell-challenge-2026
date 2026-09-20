@@ -2,9 +2,10 @@
 
 Nodes are the model's genes; edges are the typed relations of a `Graph` (`vcc26.graph`). Node
 features are what the trial asks for — the gene's ESM-2 components and/or its expression in
-the context's controls — encoded and passed through `RGATConv` layers (Busbridge et al. 2019,
-PyTorch Geometric). The target's node vector then scores every gene with two bilinear terms,
-one of them expression-weighted, plus a per-gene gain and bias. On the gene side of the
+the context's controls — encoded and passed through relational graph attention layers
+(Busbridge et al. 2019; `RGATLayer` here, or PyTorch Geometric's `RGATConv` with
+`layer="pyg"`). The target's node vector then scores every gene with two bilinear terms, one
+of them expression-weighted, plus a per-gene gain and bias. On the gene side of the
 readout a learned per-gene vector is added (`gene_vectors`): every gene is an output in every
 row, so it is always trained — unlike a learned *target*-side embedding, which an unseen target
 would enter untrained. Same batches, loss and validation metric as the MLP (`DeltaModel`); the
@@ -21,6 +22,54 @@ from vcc26.model import DeltaModel
 
 NODE_FEATURES = ("esm", "expr")
 GAIN_INIT = 0.01
+LAYERS = ("rgat", "pyg")
+
+
+class RGATLayer(nn.Module):
+    """Relational graph attention in O(relations x nodes + edges) memory.
+
+    Each relation has its own linear map, applied to the nodes once; an edge's message is the
+    source's mapped vector, its attention logit (GATv2-style, per head) comes from the mapped
+    source and destination, softmax runs over each node's incoming edges of all relations
+    together, and the edge weight multiplies the message. PyTorch Geometric's `RGATConv`
+    computes the same family of models but gathers the [in, heads * out] weight matrix per
+    edge, which is 130 GB on this gene graph; this layer is the same idea without that.
+    """
+
+    def __init__(self, dim: int, n_relations: int, heads: int = 4, dropout: float = 0.1):
+        super().__init__()
+        if dim % heads:
+            raise ValueError(f"hidden {dim} must be a multiple of heads {heads}")
+        self.heads, self.dropout = heads, dropout
+        self.weight = nn.Parameter(torch.empty(n_relations, dim, dim))
+        self.attention = nn.Parameter(torch.empty(n_relations, heads, dim // heads))
+        nn.init.xavier_uniform_(self.weight)
+        nn.init.xavier_uniform_(self.attention)
+
+    def forward(
+        self,
+        h: torch.Tensor,
+        src: torch.Tensor,
+        dst: torch.Tensor,
+        rel: torch.Tensor,
+        weight: torch.Tensor,
+    ) -> torch.Tensor:
+        n, dim = h.shape
+        mapped = torch.einsum("gd,rde->rge", h, self.weight)  # [relations, nodes, dim]
+        message = mapped[rel, src].view(-1, self.heads, dim // self.heads)
+        receiver = mapped[rel, dst].view(-1, self.heads, dim // self.heads)
+        logits = (F.leaky_relu(message + receiver, 0.2) * self.attention[rel]).sum(-1)  # [E, heads]
+        index = dst[:, None].expand(-1, self.heads)
+        peak = torch.full((n, self.heads), -torch.inf, device=h.device).scatter_reduce(
+            0, index, logits, reduce="amax", include_self=True
+        )
+        score = torch.exp(logits - peak[dst])
+        total = torch.zeros(n, self.heads, device=h.device).index_add_(0, dst, score)
+        alpha = score / total[dst].clamp_min(1e-12)
+        alpha = F.dropout(alpha, self.dropout, self.training) * weight[:, None]
+        out = torch.zeros(n, self.heads, dim // self.heads, device=h.device)
+        out.index_add_(0, dst, message * alpha[..., None])
+        return out.view(n, dim)
 
 
 class DeltaRGAT(DeltaModel):
@@ -33,6 +82,7 @@ class DeltaRGAT(DeltaModel):
         control_expr: np.ndarray | None = None,
         node_features: tuple[str, ...] = ("esm", "expr"),
         gene_vectors: bool = True,
+        layer: str = "rgat",
         hidden: int = 128,
         layers: int = 2,
         heads: int = 4,
@@ -45,8 +95,8 @@ class DeltaRGAT(DeltaModel):
     ):
         """`graph`, `node_esm` [genes, esm dims + 1] and `control_expr` [contexts, genes] (log1p
         CP10k of each training context's controls) fill buffers a checkpoint later refills."""
-        from torch_geometric.nn import RGATConv
-
+        if layer not in LAYERS:
+            raise ValueError(f"unknown layer {layer!r}; choose from {LAYERS}")
         unknown = set(node_features) - set(NODE_FEATURES)
         if unknown:
             raise ValueError(f"unknown node features {unknown}; choose from {NODE_FEATURES}")
@@ -81,12 +131,17 @@ class DeltaRGAT(DeltaModel):
         self.gene_vectors = nn.Embedding(n_genes, hidden) if gene_vectors else None
         if self.gene_vectors is not None:
             nn.init.normal_(self.gene_vectors.weight, std=0.1)
-        self.convs = nn.ModuleList(
-            RGATConv(
-                hidden, hidden, n_relations, heads=heads, concat=False, edge_dim=1, dropout=dropout
+        if layer == "pyg":  # the reference implementation, for small graphs
+            from torch_geometric.nn import RGATConv
+
+            self.convs = nn.ModuleList(
+                RGATConv(hidden, hidden, n_relations, heads=heads, concat=False, edge_dim=1)
+                for _ in range(layers)
             )
-            for _ in range(layers)
-        )
+        else:
+            self.convs = nn.ModuleList(
+                RGATLayer(hidden, n_relations, heads, dropout) for _ in range(layers)
+            )
         self.norms = nn.ModuleList(nn.LayerNorm(hidden) for _ in range(layers))
         self.target_encoder = nn.Linear(n_features + 1, hidden)  # targets off the gene axis
         self.w1 = nn.Linear(hidden, hidden, bias=False)
@@ -105,7 +160,13 @@ class DeltaRGAT(DeltaModel):
             parts.append(expr[:, None])
         h = self.encoder(torch.cat(parts, dim=1))
         for conv, norm in zip(self.convs, self.norms, strict=True):
-            h = norm(h + F.gelu(conv(h, self.edge_index, self.edge_type, self.edge_attr)))
+            if isinstance(conv, RGATLayer):
+                m = conv(
+                    h, self.edge_index[0], self.edge_index[1], self.edge_type, self.edge_attr[:, 0]
+                )
+            else:
+                m = conv(h, self.edge_index, self.edge_type, self.edge_attr)
+            h = norm(h + F.gelu(m))
         return h
 
     def score(self, nodes: torch.Tensor, expr: torch.Tensor, batch: dict) -> torch.Tensor:

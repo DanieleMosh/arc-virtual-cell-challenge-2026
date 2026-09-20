@@ -42,6 +42,7 @@ def main() -> None:
         "--no-gene-vectors", action="store_true", help="no learned per-gene readout"
     )
     parser.add_argument("--layers", type=int, default=2)
+    parser.add_argument("--layer", default="rgat", choices=["rgat", "pyg"], help="attention layer")
     parser.add_argument("--hidden", type=int, default=128)
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--dropout", type=float, default=0.1)
@@ -77,6 +78,7 @@ def main() -> None:
         data.control_expr,
         node_features=tuple(args.node_features.split(",")),
         gene_vectors=not args.no_gene_vectors,
+        layer=args.layer,
         hidden=args.hidden,
         layers=args.layers,
         heads=args.heads,
@@ -92,6 +94,7 @@ def main() -> None:
         "node_features": args.node_features.split(","),
         "gene_vectors": not args.no_gene_vectors,
         "layers": args.layers,
+        "layer": args.layer,
         "fold": args.fold,
         "exclude": list(args.exclude),
         "dropped_targets": len(drop),

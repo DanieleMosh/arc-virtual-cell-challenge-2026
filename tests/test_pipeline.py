@@ -645,10 +645,13 @@ def check_rgat_reads_responses_off_the_graph(bundle: Bundle, tmp: Path) -> None:
     )
     torch.manual_seed(SEED)
     permuted = fit_rgat(tmp, "rgat-perm", *args, shuffled, layers=1, **common)
+    torch.manual_seed(SEED)
+    reference = fit_rgat(tmp, "rgat-pyg", *args, graph, layers=1, layer="pyg", **common)
     assert with_graph > 0.8, f"val_pearson with the planted graph {with_graph:.3f}"
     assert without < 0.3 and permuted < 0.3, (
         f"no graph {without:.3f}, shuffled edges {permuted:.3f}"
     )
+    assert reference > 0.8, f"PyG's RGATConv on the planted graph scores {reference:.3f}"
 
     # A response that is linear in ESM-2 (the MLP's planted table) through the same readout
     # without message passing must reach the MLP's quality.
