@@ -72,13 +72,19 @@ def predict_generic(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:
 class Measured:
     """Per-target measured responses of a table: the mean fold change across its contexts.
 
-    Computed once (the fold-change table is rows x genes); `get` is then a lookup.
+    Computed once (the fold-change table is rows x genes); `get` is then a lookup. With
+    `residual`, each response has its source context's mean response removed, leaving only
+    what is specific to the target — for a context whose common response is unlike the
+    source's, the shared part is what would be transferred wrongly for every target.
     """
 
-    def __init__(self, train: PseudobulkTable):
+    def __init__(self, train: PseudobulkTable, residual: bool = False):
         self.generic = generic(train)
         self.targets = set(train.target)
         self._lfc, self._mask, self._target = train.lfc(), train.mask(), train.target
+        if residual:
+            self._lfc = self._lfc - context_generic(train)[train.context]
+            self.generic = np.zeros_like(self.generic)
 
     def get(self, target: str) -> np.ndarray:
         """The target's mean measured fold change, the generic where no context measures a gene."""

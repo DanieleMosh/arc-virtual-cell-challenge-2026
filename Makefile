@@ -18,9 +18,12 @@ MODEL_DIR ?= models/$(notdir $(STATE_REPO))/$(STATE_RUN)
 CKPT ?= final.ckpt
 # mlp: a pseudobulk table whose targets take their measured response instead of the model's
 MEASURED ?=
+# mlp: RESIDUAL=1 transfers measured responses without their source's mean response
+RESIDUAL ?=
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
-           $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED)))
+           $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
+           $(if $(strip $(RESIDUAL)),--residual)
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it

@@ -5,7 +5,8 @@ fold change from its ESM-2 features and its expression in those very cells; the 
 generic response is added; the result is applied to the cells as rate factors through the
 count model, library preserved; last, the target's own gene is thinned to the CRISPRi
 residual (the models do not learn it — the loss masks it out). Where `measured` holds the
-target (another context perturbed it), that measured response is used instead of the model's.
+target (another context perturbed it), that measured response is used instead of the model's
+(`residual`: without its source context's mean response).
 Genes off the model's axis, and targets the run cannot featurise, keep the generic response.
 """
 
@@ -31,6 +32,7 @@ def predictor(
     checkpoint: str | None = None,
     seed: int = 0,
     device: str | None = None,
+    residual: bool = False,
 ):
     run_dir = Path(run_dir)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -46,7 +48,7 @@ def predictor(
     esm = dict(zip(features["names"].astype(str), features["esm"], strict=True))
     if measured is not None and measured.genes != model_genes:
         raise ValueError("the measured table is not on the run's gene axis")
-    responses = Measured(measured) if measured is not None else None
+    responses = Measured(measured, residual) if measured is not None else None
     known = responses.targets if responses is not None else set()
 
     cols = gene_columns(model_genes, genes)

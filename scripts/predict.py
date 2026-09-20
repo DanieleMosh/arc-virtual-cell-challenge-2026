@@ -2,7 +2,7 @@
 
 Usage: uv run scripts/predict.py <control|knockdown|transfer|mlp> [--data DIR] [-o OUT.h5ad]
            [--signatures NPZ] [--run DIR] [--checkpoint FILE] [--measured TABLE.npz]
-           [--scale S]
+           [--scale S] [--residual]
 
 `transfer` needs signatures built by scripts/build_signatures.py. `mlp` needs a run
 directory trained by scripts/train_mlp.py; with `--measured` (a pseudobulk table), targets
@@ -32,6 +32,11 @@ def main() -> None:
     parser.add_argument("--checkpoint", default=None, help="mlp: file under checkpoints/")
     parser.add_argument("--measured", type=Path, default=None, help="mlp: pseudobulk table")
     parser.add_argument("--scale", type=float, default=1.0)
+    parser.add_argument(
+        "--residual",
+        action="store_true",
+        help="mlp: measured responses minus their source's mean response",
+    )
     args = parser.parse_args()
     output = args.output or Path("predictions") / f"{args.baseline}.h5ad"
 
@@ -54,7 +59,13 @@ def main() -> None:
             f"{len(bundle.perts)} bundle targets take a measured response, the rest the model's"
         )
         perturb = predictor(
-            args.run, bundle.genes, args.scale, measured, args.checkpoint, seed=args.seed
+            args.run,
+            bundle.genes,
+            args.scale,
+            measured,
+            args.checkpoint,
+            seed=args.seed,
+            residual=args.residual,
         )
     else:
         perturb = BASELINES[args.baseline]
