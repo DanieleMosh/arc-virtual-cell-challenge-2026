@@ -1,4 +1,4 @@
-.PHONY: setup data verify predict prep submit state-model support-set train plot holdout signatures pseudobulk replogle score review test lint fmt
+.PHONY: setup data verify predict prep submit state-model support-set train plot holdout signatures pseudobulk replogle relations graph score review test lint fmt
 
 # validation | final | holdout-<context> (see `make holdout`)
 ROUND ?= validation
@@ -123,6 +123,27 @@ pseudobulk: ## Build the pseudobulk response table into $(PSEUDOBULK)
 	uv run scripts/build_pseudobulk.py \
 		$(addsuffix .h5,$(addprefix $(SUPPORT_SET)/,$(SUPPORT_CONTEXTS))) -o $(PSEUDOBULK) \
 		$(if $(BULK_FILES),--replogle $(BULK_FILES)) --targets $(DATA)/pert_counts.csv
+
+# Gene relations for the GNN: STRING v12 human (CC BY 4.0), evidence channels as relation types,
+# plus an ESM-2 similarity kNN. `make relations` downloads ~140 MB (sha256-pinned); `make graph`
+# builds models/graph/string.npz on the model's gene axis (GENES: gene_names.csv or a run's genes.txt).
+RELATIONS ?= data/relations
+STRING_URL = https://stringdb-downloads.org/download
+GRAPH ?= models/graph/string.npz
+GENES ?= $(DATA)/gene_names.csv
+KNN ?= 10
+relations: ## Download STRING v12 human links + protein info into $(RELATIONS)
+	mkdir -p $(RELATIONS)
+	cd $(RELATIONS) && curl -sSL -C - -o 9606.protein.links.detailed.v12.0.txt.gz $(STRING_URL)/protein.links.detailed.v12.0/9606.protein.links.detailed.v12.0.txt.gz
+	cd $(RELATIONS) && curl -sSL -C - -o 9606.protein.info.v12.0.txt.gz $(STRING_URL)/protein.info.v12.0/9606.protein.info.v12.0.txt.gz
+	cd $(RELATIONS) && shasum -a 256 -c $(CURDIR)/configs/string.sha256
+
+graph: ## Build the relation graph $(GRAPH) from $(RELATIONS) (+ ESM-2 kNN from $(SUPPORT_SET))
+	uv run scripts/build_graph.py --genes $(GENES) \
+		--string-links $(RELATIONS)/9606.protein.links.detailed.v12.0.txt.gz \
+		--string-info $(RELATIONS)/9606.protein.info.v12.0.txt.gz \
+		$(if $(wildcard $(SUPPORT_SET)/ESM2_pert_features.pt),--esm $(SUPPORT_SET)/ESM2_pert_features.pt --knn $(KNN)) \
+		--targets $(DATA)/pert_counts.csv -o $(GRAPH)
 
 score: ## Score $(PRED).h5ad against $(DATA)/real.h5ad with cell-eval2, on the leaderboard's scale
 	uv run scripts/score.py $(PRED).h5ad --data $(DATA)
