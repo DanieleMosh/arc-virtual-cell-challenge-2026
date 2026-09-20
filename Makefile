@@ -18,9 +18,12 @@ MODEL_DIR ?= models/$(notdir $(STATE_REPO))/$(STATE_RUN)
 CKPT ?= final.ckpt
 # mlp: a pseudobulk table whose targets take their measured response instead of the model's
 MEASURED ?=
+# mlp: unmeasured targets take the mean measured response of their K nearest ESM-2 genes (0 = MLP)
+NEIGHBOURS ?= 0
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
-           $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED)))
+           $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
+           $(if $(filter mlp,$(BASELINE)),--neighbours $(NEIGHBOURS))
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it

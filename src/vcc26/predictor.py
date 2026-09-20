@@ -7,6 +7,8 @@ count model, library preserved; last, the target's own gene is thinned to the CR
 residual (the models do not learn it — the loss masks it out). Where `measured` holds the
 target (another context perturbed it), that measured response is used instead of the model's.
 Genes off the model's axis, and targets the run cannot featurise, keep the generic response.
+With `neighbours`, a target nobody measured takes the mean measured response of its nearest
+genes in ESM-2 space instead of the model's.
 """
 
 from pathlib import Path
@@ -31,6 +33,7 @@ def predictor(
     checkpoint: str | None = None,
     seed: int = 0,
     device: str | None = None,
+    neighbours: int = 0,
 ):
     run_dir = Path(run_dir)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -53,12 +56,21 @@ def predictor(
     present = cols >= 0
     rng = np.random.default_rng(seed)
 
+    if neighbours and responses is not None:  # measured targets with an embedding, unit-normed
+        pool = sorted(known & set(esm))
+        vectors = np.stack([esm[t] for t in pool])
+        vectors /= np.linalg.norm(vectors, axis=1, keepdims=True).clip(1e-8)
+
     def response(target: str | None, expression: float) -> np.ndarray:
         """Natural-log fold change per model gene."""
         if target in known:
             return responses.get(target)
         if target not in esm:
             return generic
+        if neighbours and responses is not None:  # the measured responses of the nearest genes
+            similarity = vectors @ (esm[target] / np.linalg.norm(esm[target]).clip(1e-8))
+            nearest = np.argsort(similarity)[-neighbours:]
+            return np.mean([responses.get(pool[i]) for i in nearest], axis=0)
         batch = {
             "pert_feat": torch.from_numpy(esm[target][None, :]).to(device),
             "target_expr": torch.tensor([[expression]], dtype=torch.float32, device=device),
