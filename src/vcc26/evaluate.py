@@ -73,15 +73,21 @@ class Measured:
     """Per-target measured responses of a table: the mean fold change across its contexts.
 
     Computed once (the fold-change table is rows x genes); `get` is then a lookup. With
-    `residual`, each response has its source context's mean response removed, leaving only
-    what is specific to the target — for a context whose common response is unlike the
-    source's, the shared part is what would be transferred wrongly for every target.
+    `min_evidence`, genes whose `evidence` (see `pseudobulk.from_replogle_bulk`) is below it
+    are dropped from a response before averaging — the screen could not tell their effect
+    from noise, and noise transferred to 400 cells gets called significant. With `residual`,
+    each response has its source context's mean response removed.
     """
 
-    def __init__(self, train: PseudobulkTable, residual: bool = False):
+    def __init__(self, train: PseudobulkTable, residual: bool = False, min_evidence: float = 0.0):
         self.generic = generic(train)
         self.targets = set(train.target)
         self._lfc, self._mask, self._target = train.lfc(), train.mask(), train.target
+        if min_evidence > 0 and train.evidence is not None:
+            # a gene whose measured effect the screen is not sure about is not transferred;
+            # unknown evidence (NaN, the support-set rows) passes
+            weak = np.abs(train.evidence.astype(np.float32)) < min_evidence
+            self._lfc = np.where(weak, 0.0, self._lfc)
         if residual:
             self._lfc = self._lfc - context_generic(train)[train.context]
             self.generic = np.zeros_like(self.generic)

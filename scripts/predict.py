@@ -2,7 +2,7 @@
 
 Usage: uv run scripts/predict.py <control|knockdown|transfer|mlp> [--data DIR] [-o OUT.h5ad]
            [--signatures NPZ] [--run DIR] [--checkpoint FILE] [--measured TABLE.npz]
-           [--scale S] [--residual]
+           [--scale S] [--residual] [--min-evidence T]
 
 `transfer` needs signatures built by scripts/build_signatures.py. `mlp` needs a run
 directory trained by scripts/train_mlp.py; with `--measured` (a pseudobulk table), targets
@@ -37,6 +37,9 @@ def main() -> None:
         action="store_true",
         help="mlp: measured responses minus their source's mean response",
     )
+    parser.add_argument(
+        "--min-evidence", type=float, default=0.0, help="mlp: drop measured genes below this |z|"
+    )
     args = parser.parse_args()
     output = args.output or Path("predictions") / f"{args.baseline}.h5ad"
 
@@ -66,6 +69,7 @@ def main() -> None:
             args.checkpoint,
             seed=args.seed,
             residual=args.residual,
+            min_evidence=args.min_evidence,
         )
     else:
         perturb = BASELINES[args.baseline]

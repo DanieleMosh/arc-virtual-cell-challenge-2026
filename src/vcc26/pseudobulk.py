@@ -38,6 +38,7 @@ class Pseudobulk:
     n_cells: np.ndarray  # [targets]
     control: np.ndarray  # [genes] counts per 10k
     measured: np.ndarray  # [genes] bool
+    evidence: np.ndarray | None = None  # [targets, genes] z-mean * sqrt(cells); None = unknown
 
 
 def from_h5(path: Path | str, chunk: int = 5000) -> Pseudobulk:
@@ -56,7 +57,15 @@ def from_h5(path: Path | str, chunk: int = 5000) -> Pseudobulk:
     )
 
 
-def from_replogle_bulk(path: Path | str, genes: list[str], min_cells: int = 20) -> Pseudobulk:
+def normalized_twin(path: Path | str) -> Path | None:
+    """The `*_normalized_bulk_01.h5ad` next to a `*_raw_bulk_01.h5ad`, if present."""
+    twin = Path(str(path).replace("_raw_bulk_", "_normalized_bulk_"))
+    return twin if twin != Path(path) and twin.exists() else None
+
+
+def from_replogle_bulk(
+    path: Path | str, genes: list[str], min_cells: int = 20, normalized: Path | str | None = None
+) -> Pseudobulk:
     """A published pseudobulk file of Replogle et al. 2022 (`*_raw_bulk_01.h5ad`), on `genes`.
 
     Rows are guide pairs named `<id>_<SYMBOL>_<promoter>_<ENSG>` (controls: `non-targeting`)
@@ -65,6 +74,11 @@ def from_replogle_bulk(path: Path | str, genes: list[str], min_cells: int = 20) 
     are the controls; genes are matched to `genes` by symbol (repeated symbols summed), and
     the ones the file does not measure are flagged in `measured`. Counts per 10k are taken
     over the measured genes, which leaves fold changes as they are.
+
+    `normalized` is the matching `*_normalized_bulk_01.h5ad`: gem-group Z-normalized
+    pseudobulks (mean per-cell z-score against controls). From it, `evidence` =
+    `z-mean * sqrt(cells)` per gene — a calibrated statistic of how sure the screen is about
+    the gene's response (non-targeting rows behave like a null).
     """
     path = Path(path)
     adata = ad.read_h5ad(path)
@@ -72,20 +86,42 @@ def from_replogle_bulk(path: Path | str, genes: list[str], min_cells: int = 20) 
     cells = np.nan_to_num(adata.obs["num_cells_filtered"].to_numpy(dtype=np.float64))
     index = {g: i for i, g in enumerate(genes)}
     cols = np.array([index.get(g, -1) for g in adata.var["gene_name"].astype(str)])
-    sums = np.zeros((adata.n_obs, len(genes)))
-    x = np.nan_to_num(np.asarray(adata.X, dtype=np.float64)) * cells[:, None]
-    np.add.at(sums.T, cols[cols >= 0], x.T[cols >= 0])
+    present = cols >= 0
     measured = np.zeros(len(genes), dtype=bool)
-    measured[cols[cols >= 0]] = True
+    measured[cols[present]] = True
+
+    def on_axis(values: np.ndarray) -> np.ndarray:
+        """[rows, file genes] -> [rows, genes], summing repeated symbols."""
+        out = np.zeros((values.shape[0], len(genes)))
+        np.add.at(out.T, cols[present], values.T[present])
+        return out
+
+    sums = on_axis(np.nan_to_num(np.asarray(adata.X, dtype=np.float64)) * cells[:, None])
+    zsums = None
+    if normalized is not None:
+        z = ad.read_h5ad(normalized)
+        if list(z.obs_names) != list(adata.obs_names) or list(z.var_names) != list(adata.var_names):
+            raise ValueError(f"{normalized} does not match {path}")
+        zsums = on_axis(np.nan_to_num(np.asarray(z.X, dtype=np.float64)) * cells[:, None])
+        multiplicity = on_axis(np.ones((1, adata.n_vars)))[0]
 
     targets = sorted(set(symbol[(symbol != CONTROL) & (cells >= 1)]))
     row_of = {t: i for i, t in enumerate(targets)}
-    merged, n_cells = np.zeros((len(targets), len(genes))), np.zeros(len(targets))
-    for i, t in enumerate(symbol):
-        if t in row_of:
-            merged[row_of[t]] += sums[i]
-            n_cells[row_of[t]] += cells[i]
+    rows = np.array([row_of.get(t, -1) for t in symbol])
+    merged = np.zeros((len(targets), len(genes)))
+    np.add.at(merged, rows[rows >= 0], sums[rows >= 0])
+    n_cells = np.bincount(rows[rows >= 0], weights=cells[rows >= 0], minlength=len(targets))
     keep = n_cells >= min_cells
+    evidence = None
+    if zsums is not None:
+        zmerged = np.zeros((len(targets), len(genes)))
+        np.add.at(zmerged, rows[rows >= 0], zsums[rows >= 0])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            zmean = (
+                zmerged[keep] / np.maximum(n_cells[keep], 1)[:, None] / np.maximum(multiplicity, 1)
+            )
+        evidence = (zmean * np.sqrt(n_cells[keep])[:, None]).astype(np.float16)
+        evidence[:, ~measured] = np.nan
     return Pseudobulk(
         path.stem,
         genes,
@@ -94,6 +130,7 @@ def from_replogle_bulk(path: Path | str, genes: list[str], min_cells: int = 20) 
         n_cells[keep].astype(np.int64),
         cp10k(sums[symbol == CONTROL].sum(0)).astype(np.float32),
         measured,
+        evidence,
     )
 
 
@@ -123,12 +160,23 @@ class PseudobulkTable:
     n_cells: np.ndarray  # [rows]
     control: np.ndarray  # [contexts, genes]
     measured: np.ndarray  # [contexts, genes] bool
+    evidence: np.ndarray | None = None  # [rows, genes] float16, NaN where unknown
 
     @classmethod
     def concat(cls, parts: list[Pseudobulk]) -> "PseudobulkTable":
         genes = parts[0].genes
         if any(p.genes != genes for p in parts):
             raise ValueError("pseudobulks must share one gene axis")
+        evidence = None
+        if any(p.evidence is not None for p in parts):
+            evidence = np.vstack(
+                [
+                    p.evidence
+                    if p.evidence is not None
+                    else np.full((len(p.targets), len(genes)), np.nan, dtype=np.float16)
+                    for p in parts
+                ]
+            )
         return cls(
             genes,
             [p.context for p in parts],
@@ -138,6 +186,7 @@ class PseudobulkTable:
             np.concatenate([p.n_cells for p in parts]),
             np.vstack([p.control for p in parts]),
             np.vstack([p.measured for p in parts]),
+            evidence,
         )
 
     def __len__(self) -> int:
@@ -162,6 +211,7 @@ class PseudobulkTable:
             self.n_cells[keep],
             self.control,
             self.measured,
+            None if self.evidence is None else self.evidence[keep],
         )
 
     def without(self, targets: set[str]) -> "PseudobulkTable":
@@ -182,6 +232,7 @@ class PseudobulkTable:
             n_cells=self.n_cells,
             control=self.control,
             measured=self.measured,
+            **({} if self.evidence is None else {"evidence": self.evidence}),
         )
 
     @classmethod
@@ -196,4 +247,5 @@ class PseudobulkTable:
             z["n_cells"],
             z["control"],
             z["measured"],
+            z["evidence"] if "evidence" in z else None,
         )

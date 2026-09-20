@@ -20,10 +20,12 @@ CKPT ?= final.ckpt
 MEASURED ?=
 # mlp: RESIDUAL=1 transfers measured responses without their source's mean response
 RESIDUAL ?=
+# mlp: transfer only measured genes with |evidence| >= this (0 = all)
+MIN_EVIDENCE ?= 0
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
            $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
-           $(if $(strip $(RESIDUAL)),--residual)
+           $(if $(strip $(RESIDUAL)),--residual) $(if $(filter mlp,$(BASELINE)),--min-evidence $(MIN_EVIDENCE))
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it
@@ -106,7 +108,8 @@ signatures: ## Build $(SUPPORT_SET) perturbation signatures into models/signatur
 		-o models/signatures/$(if $(EXCLUDE),not-$(EXCLUDE)$(if $(UNSEEN),-unseen),all).npz
 
 # Replogle et al. 2022 published pseudobulks (CC BY 4.0, doi:10.25452/figshare.plus.20029387):
-# the genome-scale K562 screen, the RPE1 and the K562 essential-gene screens, ~550 MB together.
+# the genome-scale K562 screen (raw + Z-normalized, the latter for per-gene evidence), the RPE1 and
+# the K562 essential-gene screens, ~920 MB together.
 REPLOGLE ?= data/replogle
 REPLOGLE_BULK = K562_gwps_raw_bulk_01 rpe1_raw_bulk_01 K562_essential_raw_bulk_01
 replogle: ## Download the Replogle 2022 pseudobulk files into $(REPLOGLE)
@@ -114,6 +117,7 @@ replogle: ## Download the Replogle 2022 pseudobulk files into $(REPLOGLE)
 	cd $(REPLOGLE) && curl -sSL -C - -o K562_gwps_raw_bulk_01.h5ad https://ndownloader.figshare.com/files/35774443
 	cd $(REPLOGLE) && curl -sSL -C - -o rpe1_raw_bulk_01.h5ad https://ndownloader.figshare.com/files/35775581
 	cd $(REPLOGLE) && curl -sSL -C - -o K562_essential_raw_bulk_01.h5ad https://ndownloader.figshare.com/files/35773070
+	cd $(REPLOGLE) && curl -sSL -C - -o K562_gwps_normalized_bulk_01.h5ad https://ndownloader.figshare.com/files/35773217
 	cd $(REPLOGLE) && shasum -a 256 -c $(CURDIR)/configs/replogle.sha256
 
 # With the Replogle files present, the table includes them (and says how many of the

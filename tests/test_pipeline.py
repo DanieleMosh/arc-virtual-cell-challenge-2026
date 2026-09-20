@@ -19,6 +19,7 @@ from vcc26.bundle import Bundle
 from vcc26.counts import resample
 from vcc26.data import PseudobulkDataModule
 from vcc26.evaluate import (
+    Measured,
     fold_of,
     folds,
     predict_generic,
@@ -37,6 +38,7 @@ from vcc26.pseudobulk import (
     agreement,
     from_h5,
     from_replogle_bulk,
+    normalized_twin,
 )
 from vcc26.review import METRICS, RAW, load, markdown, scale_maps, summarize
 from vcc26.sampling import SampledSets
@@ -450,7 +452,7 @@ def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -
 
 
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
-    """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
+    """A published pseudobulk file: guides merged, symbols mapped, gaps flagged, evidence gated."""
     # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
     # plus one the model axis lacks. BBB has two guide rows; CCC has too few cells to keep.
     symbols = ["AAA", "BBB", "BBB", "DDD", "EEE", "OTHER"]
@@ -485,6 +487,35 @@ def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> No
     assert lfc[2] == 0 and lfc[5] == 0, "unmeasured genes carry a response"
     shared, r = agreement(bulk, bulk, min_cells=1)
     assert shared == 1 and np.isclose(r, 1.0), "a pseudobulk does not agree with itself"
+    assert bulk.evidence is None and normalized_twin(path) is None, "no normalized twin yet"
+
+    # The Z-normalized twin: mean per-cell z per gene; BBB's rows say the screen is sure about
+    # gene 1 (z -1 over 60 cells) and gene 4 (+0.5), and not about gene 0 (+0.1).
+    z = np.zeros_like(x)
+    z[2] = [0.1, -1.0, 0.0, 0.0, 0.5, 0.0]
+    z[3] = [0.1, -1.0, 0.0, 0.0, 0.5, 0.0]
+    twin = tmp / "K562_gwps_normalized_bulk_01.h5ad"
+    ad.AnnData(X=z.astype(np.float32), obs=obs, var=var).write_h5ad(twin)
+    assert normalized_twin(path) == twin, "twin not found next to the raw file"
+    bulk = from_replogle_bulk(path, GENES, min_cells=20, normalized=twin)
+    ev = bulk.evidence.astype(np.float32)[0]
+    n = np.sqrt(60)
+    # BBB is two file columns (z -1 and 0): their z is averaged, so -0.5
+    assert np.allclose(ev[[0, 1, 4]], [0.1 * n, -0.5 * n, 0.5 * n], atol=0.05), f"evidence {ev}"
+    assert np.isnan(ev[[2, 5]]).all() and np.isclose(ev[3], 0.0), "unmeasured / null genes"
+
+    table = PseudobulkTable.concat([bulk, from_h5(planted_contexts(tmp)[0], chunk=7)])
+    assert table.evidence.shape == (2, len(GENES)) and np.isnan(table.evidence[1]).all()
+    table.save(tmp / "ev.npz")
+    loaded = PseudobulkTable.load(tmp / "ev.npz")
+    assert np.array_equal(np.isnan(loaded.evidence), np.isnan(table.evidence)), "npz evidence"
+    # Two BBB rows: the bulk one is gated (gene 0 below 3, genes 1 and 4 above), the support-set
+    # one has no evidence and passes whole, so gene 0's gated mean is half its ungated mean.
+    ungated, gated = Measured(loaded).get("BBB"), Measured(loaded, min_evidence=3.0).get("BBB")
+    bulk_only = PseudobulkTable.concat([bulk])
+    assert np.isclose(gated[0], (ungated[0] * 2 - bulk_only.lfc()[0, 0]) / 2), "gate averaging"
+    only = Measured(bulk_only, min_evidence=3.0).get("BBB")
+    assert only[0] == 0 and only[1] != 0 and only[4] != 0, f"gate kept the wrong genes: {only}"
 
 
 def check_review_recovers_the_scale_and_pairs_targets(bundle: Bundle, tmp: Path) -> None:
