@@ -11,7 +11,8 @@ targets the run cannot featurise, keep the generic response.
 
 `run.toml` names the model (`mlp` by default, `rgat`). A graph model needs the context before
 its first block — `enter(context, controls)` encodes the gene graph once per context — and
-`blocks` calls it when present.
+`blocks` calls it when present. An `adapt` run takes the measured response as its input
+(`source`) instead of returning it, and adapts it to the context.
 """
 
 import tomllib
@@ -96,7 +97,8 @@ class Predictor:
 
     def response(self, target: str | None, expression: float) -> np.ndarray:
         """Natural-log fold change per model gene."""
-        if target in self.known:
+        adapt = bool(getattr(self.model, "adapt", False))
+        if target in self.known and not adapt:
             return self.responses.get(target)
         if target not in self.esm:
             return self.generic
@@ -104,6 +106,14 @@ class Predictor:
             "pert_feat": torch.from_numpy(self.esm[target][None, :]).to(self.device),
             "target_expr": torch.tensor([[expression]], dtype=torch.float32, device=self.device),
         }
+        if adapt:  # the measured response, in the model's residual units, own gene zeroed
+            source = np.zeros(len(self.model_genes), dtype=np.float32)
+            if target in self.known:
+                source = (self.responses.get(target) - self.generic).astype(np.float32)
+                if target in self.model_index:
+                    source[self.model_index[target]] = 0.0
+            batch["source"] = torch.from_numpy(source[None, :]).to(self.device)
+            batch["has_source"] = torch.tensor([target in self.known], device=self.device)
         with torch.no_grad():
             if self.nodes is not None:
                 index = self.model_index.get(target, -1)

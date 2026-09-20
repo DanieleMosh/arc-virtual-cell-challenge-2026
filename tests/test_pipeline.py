@@ -657,14 +657,78 @@ def planted_graph(n_genes: int = 80, n_contexts: int = 2, neighbours: int = 3, s
 def fit_rgat(
     tmp: Path, name: str, table_path: Path, esm_path: Path, graph: Graph, **kwargs
 ) -> float:
-    steps = kwargs.pop("steps", 600)
-    data = PseudobulkDataModule(table_path, esm_path, fold=1, batch_size=64, context_batches=True)
+    steps, metric = kwargs.pop("steps", 600), kwargs.pop("metric", "val_pearson")
+    pairs = kwargs.pop("pairs", False)
+    data = PseudobulkDataModule(
+        table_path, esm_path, fold=1, batch_size=64, context_batches=True, pairs=pairs
+    )
     data.setup()
     model = DeltaRGAT(
         data.n_features, len(data.genes), graph, data.node_esm, data.control_expr, **kwargs
     )
     trainer = fit(model, data, tmp / "runs", name, max_steps=steps)
-    return float(trainer.callback_metrics["val_pearson"])
+    return float(trainer.callback_metrics[metric])
+
+
+def planted_pairs(n_genes: int = 40, n_targets: int = 60, seed: int = 5):
+    """Two contexts, every target in both: the response in B is the response in A with the
+    genes B's controls barely express switched off — nothing about a target says which."""
+    rng = np.random.default_rng(seed)
+    genes = [f"G{i}" for i in range(n_genes)]
+    targets = genes[:10] + [f"T{i}" for i in range(10, n_targets)]
+    esm = rng.normal(size=(n_targets, 4)).astype(np.float32)
+    residual = rng.normal(0, 0.3, size=(n_targets, n_genes))
+    controls = rng.uniform(50, 500, (2, n_genes))
+    gate = np.where(controls[1] > np.median(controls[1]), 1.0, 0.0)
+    parts = []
+    for c, ctx in enumerate(("ctxA", "ctxB")):
+        r = residual if c == 0 else residual * gate[None, :]
+        lfc = rng.normal(0, 0.05, n_genes)[None, :] + r + rng.normal(0, 0.02, r.shape)
+        mean = (controls[c][None, :] + 1) * np.exp(lfc) - 1
+        parts.append(
+            Pseudobulk(
+                ctx,
+                genes,
+                targets,
+                mean,
+                np.full(n_targets, 50),
+                controls[c],
+                np.ones(n_genes, bool),
+            )  # fmt: skip
+        )
+    return PseudobulkTable.concat(parts), targets, esm
+
+
+def check_rgat_adapts_a_source_response(bundle: Bundle, tmp: Path) -> None:
+    """With `adapt`, a target's response measured in the other context is the input: the model
+    learns the context's expression gate and beats both the plain transfer and a model that
+    has to predict the (unpredictable) response from the target's features."""
+    table, names, esm = planted_pairs()
+    table.save(tmp / "pairs.npz")
+    torch.save(
+        {n: torch.from_numpy(v) for n, v in zip(names, esm, strict=True)}, tmp / "pairs_esm.pt"
+    )
+    args = (tmp / "pairs.npz", tmp / "pairs_esm.pt", None)
+    common = dict(node_features=("esm", "expr"), hidden=16, heads=2, dropout=0.0, lr=3e-3,
+                  layers=0, n_edges=0, n_relations=1, steps=600)  # fmt: skip
+    dm = PseudobulkDataModule(args[0], args[1], fold=1, pairs=True)
+    dm.setup()
+    src, has = dm.train.tensors["source"], dm.train.tensors["has_source"]
+    assert has.all() and src.shape == dm.train.tensors["y"].shape, "every row has a source"
+    rows = dm.train.tensors["pert_idx"] >= 0
+    assert not src[rows, dm.train.tensors["pert_idx"][rows]].any(), "own gene zeroed"
+    torch.manual_seed(SEED)
+    transfer = fit_rgat(tmp, "adapt-transfer", *args, pairs=True, adapt=True,
+                        metric="val_pearson_transfer", **common)  # fmt: skip
+    torch.manual_seed(SEED)
+    adapted = fit_rgat(tmp, "adapt", *args, pairs=True, adapt=True,
+                       metric="val_pearson_sourced", **common)  # fmt: skip
+    torch.manual_seed(SEED)
+    alone = fit_rgat(tmp, "adapt-none", *args, **common)
+    # The B -> A direction cannot recover the genes B switched off, so ~0.85 is the ceiling.
+    assert adapted > 0.78, f"adapted {adapted:.3f}"
+    assert adapted > transfer + 0.08 and transfer < 0.75, f"transfer {transfer:.3f}"
+    assert alone < 0.4, f"without a source {alone:.3f}"
 
 
 def check_rgat_reads_responses_off_the_graph(bundle: Bundle, tmp: Path) -> None:
@@ -868,6 +932,7 @@ CHECKS = (
     check_graph_builds_typed_relations,
     check_rgat_reads_responses_off_the_graph,
     check_rgat_predictor_enters_each_context,
+    check_rgat_adapts_a_source_response,
     check_transfer_moves_cells_by_the_signature,
 )
 

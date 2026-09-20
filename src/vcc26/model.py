@@ -48,6 +48,15 @@ class DeltaModel(L.LightningModule):
         ).mean()
         self.log("val_loss", self.loss(pred, batch), batch_size=len(batch["w"]))
         self.log("val_pearson", pearson, batch_size=len(batch["w"]), prog_bar=True)
+        if "has_source" in batch and bool(batch["has_source"].any()):
+            # Rows whose target was measured elsewhere: the model against the plain transfer
+            # of that measurement, which is what the measured recipe submits.
+            rows = batch["has_source"]
+            truth = batch["y"][rows] + batch["offset"][rows]
+            n = int(rows.sum())
+            for name, out in (("sourced", pred[rows]), ("transfer", batch["source"][rows])):
+                score = masked_pearson(out + batch["offset"][rows], truth, batch["mask"][rows])
+                self.log(f"val_pearson_{name}", score.mean(), batch_size=n)
 
     def configure_optimizers(self) -> torch.optim.Optimizer:
         return torch.optim.AdamW(

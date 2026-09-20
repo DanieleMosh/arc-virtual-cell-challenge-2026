@@ -85,7 +85,9 @@ class PseudobulkDataModule(L.LightningDataModule):
     training context; `node_response` [contexts + 1, genes, k + 1] holds each gene's knockdown
     signature from the training rows of the *other* contexts (last: of all of them, for a new
     context), so no row's label reaches its own target's node; `fold=None` trains on everything.
-    `exclude` keeps contexts out and `drop_targets` a panel of targets, for an honest holdout.
+    `pairs` adds `source` and `has_source`: the row's target as measured in the other contexts
+    (see `sources`), for a model that adapts a transferred response to the context. `exclude`
+    keeps contexts out and `drop_targets` a panel of targets, for an honest holdout.
     """
 
     def __init__(
@@ -99,11 +101,12 @@ class PseudobulkDataModule(L.LightningDataModule):
         batch_size: int = 256,
         context_batches: bool = False,
         response_k: int = 64,
+        pairs: bool = False,
     ):
         super().__init__()
         self.table_path, self.esm_path = Path(table), Path(esm)
         self.fold, self.n_folds, self.batch_size = fold, n_folds, batch_size
-        self.context_batches, self.response_k = context_batches, response_k
+        self.context_batches, self.response_k, self.pairs = context_batches, response_k, pairs
         self.exclude, self.drop_targets = set(exclude), set(drop_targets)
         self.train: Rows | None = None
 
@@ -152,12 +155,39 @@ class PseudobulkDataModule(L.LightningDataModule):
             "w": np.minimum(table.n_cells, CAP_CELLS) / CAP_CELLS,
             "offset": offset,
         }
+        if self.pairs:
+            tensors["source"], tensors["has_source"] = self.sources(table, pert_idx)
         tensors = {
             k: torch.as_tensor(v, dtype=torch.float32 if v.dtype.kind == "f" else None)
             for k, v in tensors.items()
         }
         self.train = Rows(**{k: v[fit] for k, v in tensors.items()})
         self.val = Rows(**{k: v[~fit] for k, v in tensors.items()})
+
+    def sources(
+        self, table: PseudobulkTable, pert_idx: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """([rows, genes], [rows]) each row's target measured in the table's *other* contexts —
+        the mean fold change there minus the generic, own gene zeroed — and whether it has any.
+        The other contexts' rows are other measurements of the target, never the row's label."""
+        lfc, mask = table.lfc(), table.mask()
+        source = np.zeros(lfc.shape, dtype=np.float32)
+        has = np.zeros(len(table), dtype=bool)
+        by_target: dict[str, list[int]] = {}
+        for i, t in enumerate(table.target):
+            by_target.setdefault(t, []).append(i)
+        for i, t in enumerate(table.target):
+            others = [j for j in by_target[t] if table.context[j] != table.context[i]]
+            if not others:
+                continue
+            w = mask[others].astype(np.float32)
+            total = w.sum(0)
+            mean = (lfc[others] * w).sum(0) / np.maximum(total, 1)
+            source[i] = np.where(total > 0, mean - self.generic, 0.0)
+            if pert_idx[i] >= 0:
+                source[i, pert_idx[i]] = 0.0
+            has[i] = True
+        return source, has
 
     def train_dataloader(self) -> DataLoader:
         if self.context_batches:

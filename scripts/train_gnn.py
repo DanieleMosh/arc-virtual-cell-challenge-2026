@@ -5,7 +5,7 @@ Usage: [MLFLOW_TRACKING_URI=...] uv run --extra train --extra gnn scripts/train_
            --graph models/graph/string.npz --output-dir models/runs [--name NAME] [--max-steps N]
            [--fold K|none] [--exclude CONTEXT ...] [--drop-targets pert_counts.csv]
            [--relations experimental,database,...] [--node-features esm,expr,response]
-           [--knockdown-relation K] [--no-gene-vectors]
+           [--knockdown-relation K] [--no-gene-vectors] [--adapt]
            [--layers 2] [--hidden 128] [--heads 4] [--seed S]
 
 Same table, folds, holdout options and validation metric as `train_mlp.py`; batches are drawn
@@ -50,6 +50,11 @@ def main() -> None:
     parser.add_argument(
         "--no-gene-vectors", action="store_true", help="no learned per-gene readout"
     )
+    parser.add_argument(
+        "--adapt",
+        action="store_true",
+        help="feed a target's response measured in other contexts and adapt it to the context",
+    )
     parser.add_argument("--layers", type=int, default=2)
     parser.add_argument("--layer", default="rgat", choices=["rgat", "pyg"], help="attention layer")
     parser.add_argument("--hidden", type=int, default=128)
@@ -72,6 +77,7 @@ def main() -> None:
         drop_targets=drop,
         batch_size=args.batch_size,
         context_batches=True,
+        pairs=args.adapt,
     )
     data.setup()
     graph = Graph.load(args.graph)
@@ -95,6 +101,7 @@ def main() -> None:
         knockdown,
         node_features=tuple(args.node_features.split(",")),
         gene_vectors=not args.no_gene_vectors,
+        adapt=args.adapt,
         layer=args.layer,
         hidden=args.hidden,
         layers=args.layers,
@@ -111,6 +118,7 @@ def main() -> None:
         "node_features": args.node_features.split(","),
         "knockdown_relation": args.knockdown_relation,
         "gene_vectors": not args.no_gene_vectors,
+        "adapt": args.adapt,
         "layers": args.layers,
         "layer": args.layer,
         "fold": args.fold,

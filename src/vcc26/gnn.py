@@ -10,7 +10,9 @@ the gene side of the readout a learned per-gene vector is added (`gene_vectors`)
 is an output in every row, so it is always trained — unlike a learned *target*-side embedding,
 which an unseen target would enter untrained. Same batches, loss and validation metric as the
 MLP (`DeltaModel`); the difference is that the response of an unseen target is read off its
-neighbourhood.
+neighbourhood. With `adapt`, a target's response measured in another context (`source`) is
+added through a per-gene gate on the context's expression — the model then adapts a
+transferred response instead of predicting from scratch.
 """
 
 import numpy as np
@@ -85,6 +87,7 @@ class DeltaRGAT(DeltaModel):
         knockdown: list[Graph] | None = None,
         node_features: tuple[str, ...] = ("esm", "expr"),
         gene_vectors: bool = True,
+        adapt: bool = False,
         layer: str = "rgat",
         hidden: int = 128,
         layers: int = 2,
@@ -192,6 +195,13 @@ class DeltaRGAT(DeltaModel):
         # initial gain keeps the first steps from spending the budget on shrinking them.
         self.gain = nn.Parameter(torch.full((n_genes,), GAIN_INIT))
         self.bias = nn.Parameter(torch.zeros(n_genes))
+        self.adapt = adapt
+        if adapt:
+            # A response measured elsewhere passes through a per-gene gate on the context's
+            # expression, open at start (= the plain transfer); the readout adds the rest. (A
+            # low-rank remix of the source was tried and memorised training rows instead.)
+            self.gate_w = nn.Parameter(torch.zeros(n_genes))
+            self.gate_b = nn.Parameter(torch.full((n_genes,), 3.0))
 
     def encode(self, expr: torch.Tensor, ctx: int | None = None) -> torch.Tensor:
         """Node embeddings [genes, hidden] for a context given its control expression [genes].
@@ -232,7 +242,11 @@ class DeltaRGAT(DeltaModel):
         h_t = torch.where(on_axis[:, None], nodes[batch["pert_idx"].clamp_min(0)], target)
         keys = nodes if self.gene_vectors is None else nodes + self.gene_vectors.weight
         out = self.w1(h_t) @ keys.T + self.w2(h_t) @ (keys * expr[:, None]).T
-        return self.gain * out + self.bias
+        out = self.gain * out + self.bias
+        if self.adapt and "source" in batch:
+            source = batch["source"] * batch["has_source"][:, None].float()
+            out = out + source * torch.sigmoid(self.gate_w * expr + self.gate_b)
+        return out
 
     def forward(self, batch: dict) -> torch.Tensor:
         if not bool((batch["ctx"] == batch["ctx"][0]).all()):
