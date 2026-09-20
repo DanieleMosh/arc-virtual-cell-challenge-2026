@@ -19,4 +19,5 @@ Read the README for what the code does; this file is how changes land.
 ## Reporting results (any architecture)
 - Score locally before spending a leaderboard slot: `make holdout` → `make predict ROUND=holdout-<ctx>` → `make score`. The scorer must run with its GPU backend on the box (`uv tool install "cell-eval2[gpu,gpudge]"`, CUDA torch); the CPU fallback is ~100x slower and changes the DE numbers.
 - The PR carries **`make review ROUND=holdout-<ctx> CANDIDATES="control <yardstick> <model>" [ENTRY=<id>]`** → `docs/results/<round>--<model>.png` and its two tables (scores with bootstrap intervals over targets; paired gains over the baseline on the same targets). The PR template has the sections; fill them, with one sentence on which metric moved and whether the paired interval excludes 0.
+- Result comments and PR bodies are TL;DR bullets: what moved, by how much, the decision (submit / no slot), then the required tables and figures. No prose breakdowns.
 - Leaderboard entries: 2 per UTC day; submit from a machine with the token in its keychain; name the entry after the candidate.
