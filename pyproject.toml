@@ -21,6 +21,9 @@ train = [
     "matplotlib>=3.9",
     "mlflow-skinny>=3.0",
 ]
+gnn = [
+    "torch-geometric>=2.8",  # RGATConv; pure-python wheel, no torch-scatter
+]
 
 [dependency-groups]
 dev = [
