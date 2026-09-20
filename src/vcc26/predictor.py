@@ -6,8 +6,9 @@ generic response is added; the result is applied to the cells as rate factors th
 count model, library preserved; last, the target's own gene is thinned to the CRISPRi
 residual (the models do not learn it — the loss masks it out). Where `measured` holds the
 target (another context perturbed it), that measured response is used instead of the model's
-(`residual`: without its source context's mean response). Genes off the model's axis, and
-targets the run cannot featurise, keep the generic response.
+(`residual`: without its source context's mean response; `context_weights`: sources weighted
+by how much their controls resemble the context's, see `Measured.weights`). Genes off the
+model's axis, and targets the run cannot featurise, keep the generic response.
 
 `run.toml` names the model (`mlp` by default, `rgat`). A graph model needs the context before
 its first block — `enter(context, controls)` encodes the gene graph once per context — and
@@ -55,7 +56,10 @@ class Predictor:
         seed: int = 0,
         device: str | None = None,
         residual: bool = False,
+        context_weights: float | None = None,
     ):
+        """`context_weights`: temperature of the source-context weights for measured responses
+        (see `Measured.weights`); None averages the sources as before."""
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         if checkpoint is None:  # the validated one if the run had a validation fold
@@ -81,23 +85,29 @@ class Predictor:
         self.present = self.cols >= 0
         self.model_index = {g: i for i, g in enumerate(self.model_genes)}
         self.rng = np.random.default_rng(seed)
+        self.tau = context_weights
+        self.weights = None  # the context's source-context weights for measured responses
         self.nodes = self.expr = None  # a graph model's context encoding
 
     def enter(self, context: str, controls: sp.csr_matrix) -> None:
-        """Encode the context for a graph model: its control expression on the model's genes."""
-        if not hasattr(self.model, "encode"):
-            return
+        """Take in the context's control expression (log1p CP10k on the model's genes): the
+        source-context weights of the measured responses, and a graph model's node encoding."""
         pseudobulk = np.asarray(controls.sum(0)).ravel()
         expr = np.zeros(len(self.model_genes), dtype=np.float32)
         expr[self.present] = pseudobulk[self.cols[self.present]] / max(pseudobulk.sum(), 1.0) * 1e4
-        self.expr = torch.from_numpy(np.log1p(expr)).to(self.device)
+        expr = np.log1p(expr)
+        if self.responses is not None and self.tau is not None:
+            self.weights = self.responses.weights(expr, self.tau)
+        if not hasattr(self.model, "encode"):
+            return
+        self.expr = torch.from_numpy(expr).to(self.device)
         with torch.no_grad():
             self.nodes = self.model.encode(self.expr)
 
     def response(self, target: str | None, expression: float) -> np.ndarray:
         """Natural-log fold change per model gene."""
         if target in self.known:
-            return self.responses.get(target)
+            return self.responses.get(target, self.weights)
         if target not in self.esm:
             return self.generic
         batch = {

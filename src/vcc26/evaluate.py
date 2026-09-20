@@ -76,24 +76,47 @@ class Measured:
     `residual`, each response has its source context's mean response removed, leaving only
     what is specific to the target — for a context whose common response is unlike the
     source's, the shared part is what would be transferred wrongly for every target.
+
+    `weights(expr, tau)` turns a new context's control profile into per-source-context weights
+    — softmax over contexts of Pearson(controls) / tau — so `get` can prefer the sources that
+    look like the context being predicted (Nadig et al. 2025: knockdown effects correlate
+    ~0.75 between similar cell lines and ~0.4 between dissimilar ones).
     """
 
     def __init__(self, train: PseudobulkTable, residual: bool = False):
         self.generic = generic(train)
         self.targets = set(train.target)
+        self.contexts = list(train.contexts)
         self._lfc, self._mask, self._target = train.lfc(), train.mask(), train.target
+        self._context = train.context
+        self._control = np.log1p(train.control)
+        self._measured = train.measured
         if residual:
             self._lfc = self._lfc - context_generic(train)[train.context]
             self.generic = np.zeros_like(self.generic)
 
-    def get(self, target: str) -> np.ndarray:
-        """The target's mean measured fold change, the generic where no context measures a gene."""
+    def weights(self, expr: np.ndarray, tau: float) -> np.ndarray:
+        """[contexts] softmax(Pearson(log1p control, `expr`) / tau) over the genes both measure."""
+        r = np.zeros(len(self.contexts))
+        for c in range(len(self.contexts)):
+            both = self._measured[c] & (expr > 0)
+            if both.sum() > 2:
+                r[c] = np.corrcoef(self._control[c, both], expr[both])[0, 1]
+        z = np.exp((r - r.max()) / tau)
+        return z / z.sum()
+
+    def get(self, target: str, weights: np.ndarray | None = None) -> np.ndarray:
+        """The target's measured fold change averaged over the contexts that had it, weighted by
+        `weights` [contexts] if given; the generic where no context measures a gene."""
         seen = self._target == target
         if not seen.any():
             return self.generic
         weight = self._mask[seen].astype(float)
-        mean = (self._lfc[seen] * weight).sum(0) / np.maximum(weight.sum(0), 1)
-        return np.where(weight.sum(0) > 0, mean, self.generic)
+        if weights is not None:
+            weight = weight * weights[self._context[seen]][:, None]
+        total = weight.sum(0)
+        mean = (self._lfc[seen] * weight).sum(0) / np.where(total > 0, total, 1.0)
+        return np.where(total > 0, mean, self.generic)
 
 
 def predict_signature(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:
