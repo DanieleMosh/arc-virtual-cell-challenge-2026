@@ -82,6 +82,7 @@ class DeltaRGAT(DeltaModel):
         node_esm: np.ndarray | None = None,
         control_expr: np.ndarray | None = None,
         node_response: np.ndarray | None = None,
+        knockdown: list[Graph] | None = None,
         node_features: tuple[str, ...] = ("esm", "expr"),
         gene_vectors: bool = True,
         layer: str = "rgat",
@@ -95,11 +96,14 @@ class DeltaRGAT(DeltaModel):
         n_relations: int | None = None,
         n_contexts: int | None = None,
         n_response: int | None = None,
+        n_knockdown: int | None = None,
     ):
         """`graph`, `node_esm` [genes, esm dims + 1], `control_expr` [contexts, genes] (log1p
-        CP10k of each training context's controls) and `node_response` [genes, k + 1] (the
-        gene's knockdown signature where a training row has one, see
-        `vcc26.features.response_features`) fill buffers a checkpoint later refills."""
+        CP10k of each training context's controls), `node_response` [contexts + 1, genes, k + 1]
+        (each gene's knockdown signature from the *other* contexts' rows, last entry from all
+        rows, see `vcc26.features.response_features`) and `knockdown` (one `Graph` per entry of
+        `node_response`: the `knockdown` relation, edges by signature similarity, likewise from
+        the other contexts) fill buffers a checkpoint later refills."""
         if layer not in LAYERS:
             raise ValueError(f"unknown layer {layer!r}; choose from {LAYERS}")
         unknown = set(node_features) - set(NODE_FEATURES)
@@ -110,9 +114,13 @@ class DeltaRGAT(DeltaModel):
         if control_expr is not None:
             n_contexts = len(control_expr)
         if node_response is not None:
-            n_response = node_response.shape[1]
+            n_response = node_response.shape[-1]
+        if knockdown is not None:
+            n_knockdown = sum(len(g) for g in knockdown)
         super().__init__(n_features, n_genes, lr, weight_decay)
-        self.save_hyperparameters(ignore=["graph", "node_esm", "control_expr", "node_response"])
+        self.save_hyperparameters(
+            ignore=["graph", "node_esm", "control_expr", "node_response", "knockdown"]
+        )
         self.node_features = tuple(node_features)
 
         self.register_buffer("edge_index", torch.zeros(2, n_edges, dtype=torch.long))
@@ -120,7 +128,13 @@ class DeltaRGAT(DeltaModel):
         self.register_buffer("edge_attr", torch.zeros(n_edges, 1))
         self.register_buffer("node_esm", torch.zeros(n_genes, n_features + 1))
         self.register_buffer("control_expr", torch.zeros(n_contexts or 0, n_genes))
-        self.register_buffer("node_response", torch.zeros(n_genes, n_response or 0))
+        self.register_buffer("node_response", torch.zeros(0, n_genes, n_response or 0))
+        # The knockdown relation's edges, tagged with the context they are for (the last tag,
+        # n_contexts, is the all-rows set a new context uses); relation id = the graph's count.
+        self.register_buffer("kd_index", torch.zeros(2, n_knockdown or 0, dtype=torch.long))
+        self.register_buffer("kd_attr", torch.zeros(n_knockdown or 0, 1))
+        self.register_buffer("kd_ctx", torch.zeros(n_knockdown or 0, dtype=torch.long))
+        self.n_static_relations = n_relations
         if graph is not None:
             self.edge_index = torch.from_numpy(np.stack([graph.src, graph.dst]))
             self.edge_type = torch.from_numpy(graph.rel)
@@ -133,6 +147,19 @@ class DeltaRGAT(DeltaModel):
             self.node_response = torch.as_tensor(node_response, dtype=torch.float32)
         if "response" in node_features and not (n_response or 0):
             raise ValueError("node feature 'response' needs node_response")
+        if knockdown:
+            if any(g.relations != ["knockdown"] for g in knockdown):
+                raise ValueError("knockdown graphs carry the single relation 'knockdown'")
+            n_relations += 1
+            self.kd_index = torch.from_numpy(
+                np.concatenate([np.stack([g.src, g.dst]) for g in knockdown], axis=1)
+            )
+            self.kd_attr = torch.from_numpy(np.concatenate([g.weight for g in knockdown]))[:, None]
+            self.kd_ctx = torch.from_numpy(
+                np.concatenate([np.full(len(g), c) for c, g in enumerate(knockdown)])
+            )
+        elif n_knockdown:
+            n_relations += 1
 
         in_dim = 0
         if "esm" in node_features:
@@ -165,23 +192,35 @@ class DeltaRGAT(DeltaModel):
         self.gain = nn.Parameter(torch.full((n_genes,), GAIN_INIT))
         self.bias = nn.Parameter(torch.zeros(n_genes))
 
-    def encode(self, expr: torch.Tensor) -> torch.Tensor:
-        """Node embeddings [genes, hidden] for a context given its control expression [genes]."""
+    def encode(self, expr: torch.Tensor, ctx: int | None = None) -> torch.Tensor:
+        """Node embeddings [genes, hidden] for a context given its control expression [genes].
+
+        `ctx` is a training context's index — its node features and knockdown edges come from
+        the other contexts' rows; None (a new context) uses the all-rows set.
+        """
+        which = self.node_response.shape[0] - 1 if ctx is None else ctx
         parts = []
         if "esm" in self.node_features:
             parts.append(self.node_esm)
         if "expr" in self.node_features:
             parts.append(expr[:, None])
         if "response" in self.node_features:
-            parts.append(self.node_response)
+            parts.append(self.node_response[which])
         h = self.encoder(torch.cat(parts, dim=1))
+        edge_index, edge_type, edge_attr = self.edge_index, self.edge_type, self.edge_attr
+        if len(self.kd_ctx):
+            keep = self.kd_ctx == (self.kd_ctx.max() if ctx is None else ctx)
+            edge_index = torch.cat([edge_index, self.kd_index[:, keep]], dim=1)
+            edge_type = torch.cat(
+                [edge_type, torch.full((int(keep.sum()),), self.n_static_relations,
+                                       dtype=torch.long, device=edge_type.device)]
+            )  # fmt: skip
+            edge_attr = torch.cat([edge_attr, self.kd_attr[keep]])
         for conv, norm in zip(self.convs, self.norms, strict=True):
             if isinstance(conv, RGATLayer):
-                m = conv(
-                    h, self.edge_index[0], self.edge_index[1], self.edge_type, self.edge_attr[:, 0]
-                )
+                m = conv(h, edge_index[0], edge_index[1], edge_type, edge_attr[:, 0])
             else:
-                m = conv(h, self.edge_index, self.edge_type, self.edge_attr)
+                m = conv(h, edge_index, edge_type, edge_attr)
             h = norm(h + F.gelu(m))
         return h
 
@@ -197,5 +236,6 @@ class DeltaRGAT(DeltaModel):
     def forward(self, batch: dict) -> torch.Tensor:
         if not bool((batch["ctx"] == batch["ctx"][0]).all()):
             raise ValueError("a batch must come from one context (context_batches=True)")
-        expr = self.control_expr[batch["ctx"][0]]
-        return self.score(self.encode(expr), expr, batch)
+        ctx = int(batch["ctx"][0])
+        expr = self.control_expr[ctx]
+        return self.score(self.encode(expr, ctx), expr, batch)

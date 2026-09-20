@@ -22,7 +22,7 @@ import pandas as pd
 
 from vcc26.data import PseudobulkDataModule
 from vcc26.gnn import DeltaRGAT
-from vcc26.graph import Graph, concat, knn_edges
+from vcc26.graph import Graph, knn_edges
 from vcc26.training import fit
 
 
@@ -79,11 +79,12 @@ def main() -> None:
         raise SystemExit(f"{args.graph} is not on the table's gene axis")
     if args.relations:
         graph = graph.select(args.relations.split(","))
-    if args.knockdown_relation:
-        signatures = data.node_response[:, :-1] * data.node_response[:, -1:]
-        graph = concat(
-            [graph, knn_edges(data.genes, signatures, args.knockdown_relation, "knockdown")]
-        )
+    knockdown = None
+    if args.knockdown_relation:  # one edge set per context, from the other contexts' signatures
+        knockdown = [
+            knn_edges(data.genes, r[:, :-1] * r[:, -1:], args.knockdown_relation, "knockdown")
+            for r in data.node_response
+        ]
     model = DeltaRGAT(
         data.n_features,
         len(data.genes),
@@ -91,6 +92,7 @@ def main() -> None:
         data.node_esm,
         data.control_expr,
         data.node_response,
+        knockdown,
         node_features=tuple(args.node_features.split(",")),
         gene_vectors=not args.no_gene_vectors,
         layer=args.layer,

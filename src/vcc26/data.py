@@ -9,7 +9,13 @@ from torch.utils.data import DataLoader, Dataset
 
 from vcc26.bundle import Bundle
 from vcc26.evaluate import context_generic, folds, generic
-from vcc26.features import esm_features, response_features, table_features
+from vcc26.features import (
+    esm_features,
+    response_basis,
+    response_features,
+    response_signatures,
+    table_features,
+)
 from vcc26.pseudobulk import PseudobulkTable
 from vcc26.sampling import SampledSets
 
@@ -76,9 +82,10 @@ class PseudobulkDataModule(L.LightningDataModule):
     minus the context's true mean response: `y + offset` is what the leaderboard pays for).
 
     Validation rows are one fold of target symbols (`vcc26.evaluate.folds`), unseen in every
-    training context and absent from the per-gene knockdown signatures (`node_response`, built
-    from the training rows only); `fold=None` trains on everything. `exclude` keeps contexts out and
-    `drop_targets` a panel of targets, for an honest holdout.
+    training context; `node_response` [contexts + 1, genes, k + 1] holds each gene's knockdown
+    signature from the training rows of the *other* contexts (last: of all of them, for a new
+    context), so no row's label reaches its own target's node; `fold=None` trains on everything.
+    `exclude` keeps contexts out and `drop_targets` a panel of targets, for an honest holdout.
     """
 
     def __init__(
@@ -120,9 +127,15 @@ class PseudobulkDataModule(L.LightningDataModule):
         self.node_esm[rows >= 0, :-1] = self.esm[rows[rows >= 0]]
         self.node_esm[:, -1] = rows >= 0
         self.control_expr = np.log1p(table.control).astype(np.float32)
-        # ... and what knocking the gene down did in the training rows (zeros and a flag for
-        # the genes none of them targets — every validation target among them).
-        self.node_response = response_features(table, fit, self.response_k)
+        # ... and what knocking the gene down did *in the other contexts*: one feature table
+        # per context from the rows outside it (a row's own label never reaches its target's
+        # node), plus one from every row for a context the table does not have.
+        basis = response_basis(response_signatures(table, fit)[1], self.response_k)
+        self.node_response = np.stack(
+            [response_features(table, fit & (table.context != c), basis)
+             for c in range(len(table.contexts))]
+            + [response_features(table, fit, basis)]
+        )  # fmt: skip
 
         index = {g: i for i, g in enumerate(table.genes)}
         pert_idx = np.array([index.get(t, -1) for t in table.target])

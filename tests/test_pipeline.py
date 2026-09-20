@@ -26,7 +26,7 @@ from vcc26.evaluate import (
     predict_signature,
     residual_pearson,
 )
-from vcc26.features import response_features, table_features
+from vcc26.features import response_signatures, table_features
 from vcc26.gnn import DeltaRGAT
 from vcc26.graph import Graph, concat, edges, knn_edges, string_edges
 from vcc26.holdout import HoldoutSpec, build
@@ -385,44 +385,43 @@ def check_datamodule_serves_unseen_target_folds(bundle: Bundle, tmp: Path) -> No
 
 
 def check_response_features_never_see_the_row(bundle: Bundle, tmp: Path) -> None:
-    """A gene's knockdown signature comes from the training rows only: a validation target
-    has none, an excluded context contributes nothing, the own gene is zeroed, and the
-    knockdown relation links only genes that have a signature."""
+    """A gene's knockdown signature at a context's node comes from the *other* contexts'
+    training rows: a validation target has none anywhere, a row's own context contributes
+    nothing to its target's feature, the own gene is zeroed, and the per-context knockdown
+    edges only link genes with a signature there."""
     table_path, esm_path = planted_files(tmp)
     table = PseudobulkTable.load(table_path)
     on_axis = np.isin(table.genes, table.target)
     dm = PseudobulkDataModule(table_path, esm_path, fold=1, response_k=8)
     dm.setup()
     r = dm.node_response
-    assert r.shape == (len(table.genes), 9), r.shape
+    assert r.shape == (len(table.contexts) + 1, len(table.genes), 9), r.shape
     fit = folds(dm.table) != 1
     trained = np.isin(table.genes, dm.table.target[fit])
     held = on_axis & ~trained
-    assert held.any() and not r[held].any(), "validation targets carry a signature"
-    assert (r[trained, -1] == 1).all() and np.abs(r[trained, :-1]).sum(1).min() > 0, "flags"
-    assert (r[~on_axis] == 0).all(), "genes no row targets"
+    assert held.any() and not r[:, held].any(), "validation targets carry a signature"
+    assert (r[:, trained, -1] == 1).all() and (np.abs(r[:, trained, :-1]).sum(2) > 0).all()
+    assert (r[:, ~on_axis] == 0).all(), "genes no row targets"
+    # Every target sits in both contexts, so ctxA's table is built from ctxB's rows alone and
+    # differs from ctxB's (built from ctxA's) and from the all-rows table.
+    assert not np.allclose(r[0], r[1]) and not np.allclose(r[0], r[2]), "leave-context-out"
+    uniq, from_b = response_signatures(dm.table, fit & (dm.table.context == 1))
+    lfc = dm.table.lfc()
+    for i, g in enumerate(uniq):  # the signature is ctxB's row for that gene, own gene zeroed
+        row = np.flatnonzero((dm.table.context == 1) & (dm.table.target == table.genes[g]))[0]
+        expect = lfc[row].copy()
+        expect[g] = 0.0
+        assert np.allclose(from_b[i], expect, atol=1e-5), f"signature of {table.genes[g]}"
 
-    everything = response_features(table, np.ones(len(table), bool), k=8)
-    one_context = response_features(table, table.context == 0, k=8)
-    assert not np.allclose(everything[on_axis], one_context[on_axis]), "the second context counts"
-    # ctxA alone: the signature is ctxA's fold change with the own gene zeroed, up to the PCA.
-    rows_a = np.flatnonzero((table.context == 0) & np.isin(table.target, table.genes))
-    cols = [table.genes.index(t) for t in table.target[rows_a]]
-    sig = table.lfc()[rows_a]
-    sig[np.arange(len(rows_a)), cols] = 0.0
-    sig = sig - sig.mean(0)
-    z = one_context[cols, :-1]
-    recon_gap = np.linalg.norm(sig - z @ np.linalg.pinv(z) @ sig) / np.linalg.norm(sig)
-    assert recon_gap < 0.5, f"PCA keeps {1 - recon_gap:.2f} of the signature"
-
-    graph = knn_edges(table.genes, r[:, :-1] * r[:, -1:], 3, "knockdown")
-    assert len(graph) > 0 and trained[graph.src].all() and trained[graph.dst].all(), (
-        "knockdown edges touch genes without a signature"
-    )
-    features = ("esm", "expr", "response")
-    model = DeltaRGAT(dm.n_features, len(table.genes), graph, dm.node_esm, dm.control_expr, r,
-                      node_features=features, hidden=16, layers=1, heads=2)  # fmt: skip
-    assert model.encode(torch.zeros(len(table.genes))).shape == (len(table.genes), 16)
+    kd = [knn_edges(table.genes, x[:, :-1] * x[:, -1:], 3, "knockdown") for x in r]
+    for g in kd:
+        assert len(g) > 0 and trained[g.src].all() and trained[g.dst].all(), "edges off signature"
+    model = DeltaRGAT(dm.n_features, len(table.genes), None, dm.node_esm, dm.control_expr, r, kd,
+                      node_features=("esm", "expr", "response"), hidden=16, layers=1, heads=2,
+                      n_edges=0, n_relations=0)  # fmt: skip
+    expr = torch.zeros(len(table.genes))
+    h_new, h_a, h_b = model.encode(expr), model.encode(expr, 0), model.encode(expr, 1)
+    assert h_new.shape == (len(table.genes), 16) and not torch.allclose(h_a, h_b), "per context"
 
 
 def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
