@@ -674,7 +674,13 @@ def check_rgat_predictor_enters_each_context(bundle: Bundle, tmp: Path) -> None:
     data.setup()
     model = DeltaRGAT(data.n_features, len(bundle.genes), graph, data.node_esm, data.control_expr,
                       node_features=("esm", "expr"), hidden=16, layers=1, heads=2)  # fmt: skip
-    fit(model, data, tmp / "runs", "rgat-axis", max_steps=20, settings={"model": "rgat"})
+    settings = {
+        "model": "rgat",
+        "gene_vectors": True,
+        "relations": ["experimental"],
+        "fold": "none",
+    }
+    fit(model, data, tmp / "runs", "rgat-axis", max_steps=20, settings=settings)
     run = tmp / "runs" / "rgat-axis"
     pred = predictor(run, bundle.genes, seed=SEED)
     assert pred.nodes is None, "encoded before any context"
