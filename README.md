@@ -278,6 +278,27 @@ genes); nothing goes to the leaderboard without a positive local aggregate.
 HepG2 is the run's zero-shot holdout (`configs/support_set.toml`); use `HOLDOUT=jurkat` for
 a second opinion only with a model that did not train on Jurkat.
 
+## The relational GNN
+
+`DeltaRGAT` (`src/vcc26/gnn.py`, PyTorch Geometric's `RGATConv`) is the MLP's successor on the
+same table, folds and metric: nodes are the model's genes, edges the typed relations of a
+`Graph` (`src/vcc26/graph.py`): STRING v12's evidence channels — `experimental`, `database`,
+`coexpression`, `textmining`, score ≥ 700 — and `similar_protein`, an ESM-2 cosine kNN. Node
+features are the gene's ESM-2 components and its expression in the batch's context (batches
+are drawn within one context, so the graph is encoded once per batch); after message passing
+the target's node vector scores every gene bilinearly, with a learned per-gene readout vector,
+gain and bias. `--layers 0` is the no-message-passing baseline through the same readout;
+`--relations` and `--node-features` are the ablation axes. A trained run drops into
+`make predict BASELINE=mlp MODEL_DIR=…` unchanged (`run.toml` names the model; the predictor
+encodes each context once before its blocks).
+
+```sh
+make relations                                   # STRING v12 human, ~140 MB, sha256-pinned
+make graph GENES=models/runs/<mlp run>/genes.txt SUPPORT_SET=...   # -> models/graph/string.npz
+make train MODEL=rgat TRAIN_ARGS="--fold 0 --layers 2"              # val_pearson on unseen targets
+make train MODEL=rgat TRAIN_ARGS="--fold 0 --layers 0"              # the graph's value = the gap
+```
+
 ## What a submission looks like
 
 One `.h5ad` covering all three contexts, packaged by `vcc prep` into a `.vcc`:

@@ -28,6 +28,8 @@ def blocks(bundle: Bundle, perturb: Perturb, seed: int = 0) -> Iterator[Block]:
     gene_index = {g: i for i, g in enumerate(bundle.genes)}
     for context in bundle.contexts:
         controls = sets.controls[context]
+        if hasattr(perturb, "enter"):  # a model that encodes the context once (vcc26.predictor)
+            perturb.enter(context, controls)
         for task, rows in sets.items(context):
             yield task, perturb(controls[rows], gene_index.get(task.target_gene))
 

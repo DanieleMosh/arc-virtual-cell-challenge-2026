@@ -11,6 +11,8 @@ Read the README for what the code does; this file is how changes land.
 
 ## Training a model (any architecture)
 - Train on the CUDA box, never on a laptop; `make train MODEL=<name>` is the single entrypoint and logs a Lightning CSV (`metrics.csv`) plus MLflow when `MLFLOW_TRACKING_URI` is set. Log `train_loss`, `val_loss` and every validation metric as `val_<name>` — the plot picks them up by that prefix.
+- A new architecture subclasses `DeltaModel` (`forward(batch)` only) and is registered in `vcc26.predictor.model_class`;
+  a graph model gets its context through `Predictor.enter`. Every planted-signal check in `tests/` must pass before GPU time.
 - Validation must mirror the round: targets unseen in every training context (`vcc26.evaluate.folds`), and a held-out context for the honest holdout (`--exclude`).
 - The PR that adds or changes a model carries **`make plot RUN_NAME=<run>`** → `docs/training/<run>.png` (train/val loss, each `val_*` metric with its best step) and the printed summary line. Say over how many seeds the validation number held.
 
