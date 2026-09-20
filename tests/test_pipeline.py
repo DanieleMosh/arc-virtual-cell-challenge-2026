@@ -27,6 +27,7 @@ from vcc26.evaluate import (
     residual_pearson,
 )
 from vcc26.features import table_features
+from vcc26.graph import Graph, concat, knn_edges, string_edges
 from vcc26.holdout import HoldoutSpec, build
 from vcc26.model import DeltaMLP, masked_pearson
 from vcc26.predict import blocks, write_prediction
@@ -525,6 +526,63 @@ def check_review_recovers_the_scale_and_pairs_targets(bundle: Bundle, tmp: Path)
     assert "| better |" in text and "rank 5" in text and "bootstrap" in text, text[:300]
 
 
+def check_graph_builds_typed_relations(bundle: Bundle, tmp: Path) -> None:
+    """STRING channels become relations on the gene axis; kNN edges are k per gene, no self."""
+    import gzip
+
+    # proteins P1..P4 map to AAA, BBB, CCC and a gene off the axis; scores per channel
+    with gzip.open(tmp / "info.txt.gz", "wt") as f:
+        f.write("#string_protein_id\tpreferred_name\tprotein_size\tannotation\n")
+        for p, g in (
+            ("9606.P1", "AAA"),
+            ("9606.P2", "BBB"),
+            ("9606.P3", "CCC"),
+            ("9606.P4", "OFF"),
+        ):
+            f.write(f"{p}\t{g}\t100\t-\n")
+    with gzip.open(tmp / "links.txt.gz", "wt") as f:
+        f.write(
+            "protein1 protein2 neighborhood fusion cooccurence coexpression experimental "
+            "database textmining combined_score\n"
+        )
+        pairs = [
+            ("P1", "P2", 0, 900, 0, 300),
+            ("P2", "P1", 0, 900, 0, 300),
+            ("P2", "P3", 750, 0, 800, 0),
+            ("P3", "P2", 750, 0, 800, 0),
+            ("P1", "P4", 0, 999, 999, 999),
+            ("P1", "P1", 0, 999, 0, 0),
+        ]
+        for a, b, co, ex, db, tm in pairs:
+            f.write(f"9606.{a} 9606.{b} 0 0 0 {co} {ex} {db} {tm} 999\n")
+    graph = string_edges(tmp / "links.txt.gz", tmp / "info.txt.gz", GENES)
+    assert graph.relations == ["experimental", "database", "coexpression", "textmining"]
+    assert graph.counts() == {
+        "experimental": 2,
+        "database": 2,
+        "coexpression": 2,
+        "textmining": 0,
+    }, graph.counts()  # P1-P4 (off axis) and the self-loop are dropped; textmining 300 is below 700
+    ex = graph.select(["experimental"])
+    assert sorted(zip(ex.src.tolist(), ex.dst.tolist(), strict=True)) == [(0, 1), (1, 0)]
+    assert ex.rel.max() == 0
+    assert np.allclose(ex.weight, 0.9), "weight is score / 1000"
+    both = graph.select(["database", "coexpression"])
+    assert both.relations == ["database", "coexpression"] and both.rel.tolist() == [0, 0, 1, 1]
+
+    vectors = np.array([[1, 0], [0.9, 0.1], [0, 1], [np.nan, np.nan], [-1, 0], [0.1, 0.9]])
+    knn = knn_edges(GENES, vectors, 2, "similar")
+    per_node = np.bincount(knn.src, minlength=len(GENES)).tolist()
+    assert per_node == [2, 2, 2, 0, 2, 2] and (knn.src != knn.dst).all(), per_node
+    assert 1 in knn.dst[knn.src == 0] and 3 not in knn.dst, "nearest / NaN handling"
+    whole = concat([graph, knn])
+    assert whole.relations == graph.relations + ["similar"] and len(whole) == len(graph) + len(knn)
+    whole.save(tmp / "graph.npz")
+    loaded = Graph.load(tmp / "graph.npz")
+    assert loaded.relations == whole.relations and np.array_equal(loaded.src, whole.src), "npz"
+    assert np.array_equal(loaded.rel, whole.rel) and np.allclose(loaded.weight, whole.weight)
+
+
 def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
     """Signatures recover a planted response, and transfer applies it through the count model."""
     n = N_PLANTED
@@ -635,6 +693,7 @@ CHECKS = (
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
     check_review_recovers_the_scale_and_pairs_targets,
+    check_graph_builds_typed_relations,
     check_transfer_moves_cells_by_the_signature,
 )
 
