@@ -85,10 +85,12 @@ def plot(summary: pd.DataFrame, baseline: str, entry: dict | None, run: Path | N
         files = sorted(Path(run).glob("**/metrics.csv"))
         df = pd.read_csv(files[-1]) if files else pd.DataFrame()
         for col in ("train_loss", "val_loss"):
-            if col in df:
-                s = df[["step", col]].dropna().groupby("step").mean()
-                ax.plot(s, label=col, lw=1)
-        ax.set(yscale="log", xlabel="step", title=f"training: {Path(run).name}")
+            if col in df:  # the training loss as its rolling mean, as in `make plot`
+                s = df[["step", col]].dropna().groupby("step").mean()[col]
+                if col == "train_loss" and len(s) > 40:
+                    s = s.rolling(20, min_periods=1).mean()
+                ax.plot(s.index, s.to_numpy(), label=col, lw=1)
+        ax.set(xlabel="step", title=f"training: {Path(run).name}")
         if "val_pearson" in df:
             twin = ax.twinx()
             s = df[["step", "val_pearson"]].dropna().groupby("step").mean()

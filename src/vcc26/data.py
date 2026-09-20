@@ -89,10 +89,12 @@ class PseudobulkDataModule(L.LightningDataModule):
         exclude: tuple[str, ...] = (),
         drop_targets: tuple[str, ...] = (),
         batch_size: int = 256,
+        context_batches: bool = False,
     ):
         super().__init__()
         self.table_path, self.esm_path = Path(table), Path(esm)
         self.fold, self.n_folds, self.batch_size = fold, n_folds, batch_size
+        self.context_batches = context_batches
         self.exclude, self.drop_targets = set(exclude), set(drop_targets)
         self.train: Rows | None = None
 
@@ -108,6 +110,14 @@ class PseudobulkDataModule(L.LightningDataModule):
         self.genes, self.table = table.genes, table
         self.generic = generic(table.rows(fit)).astype(np.float32)
         self.n_features = features.shape[1] - 1
+        # What a graph model reads per node: the gene's ESM-2 components (zeros and a flag when
+        # it has none) and each context's control expression, log1p counts per 10k.
+        esm_index = {g: i for i, g in enumerate(self.esm_names)}
+        rows = np.array([esm_index.get(g, -1) for g in table.genes])
+        self.node_esm = np.zeros((len(table.genes), self.n_features + 1), dtype=np.float32)
+        self.node_esm[rows >= 0, :-1] = self.esm[rows[rows >= 0]]
+        self.node_esm[:, -1] = rows >= 0
+        self.control_expr = np.log1p(table.control).astype(np.float32)
 
         index = {g: i for i, g in enumerate(table.genes)}
         pert_idx = np.array([index.get(t, -1) for t in table.target])
@@ -132,7 +142,42 @@ class PseudobulkDataModule(L.LightningDataModule):
         self.val = Rows(**{k: v[~fit] for k, v in tensors.items()})
 
     def train_dataloader(self) -> DataLoader:
+        if self.context_batches:
+            sampler = ContextBatches(
+                self.train.tensors["ctx"].numpy(), self.batch_size, shuffle=True
+            )
+            return DataLoader(self.train, batch_sampler=sampler)
         return DataLoader(self.train, batch_size=self.batch_size, shuffle=True, drop_last=False)
 
     def val_dataloader(self) -> DataLoader:
+        if self.context_batches:
+            sampler = ContextBatches(
+                self.val.tensors["ctx"].numpy(), self.batch_size, shuffle=False
+            )
+            return DataLoader(self.val, batch_sampler=sampler)
         return DataLoader(self.val, batch_size=self.batch_size)
+
+
+class ContextBatches:
+    """Batches of rows that share a context, so a graph model encodes each context once per batch.
+
+    Contexts and the rows within them are shuffled every epoch when `shuffle`.
+    """
+
+    def __init__(self, context: np.ndarray, batch_size: int, shuffle: bool, seed: int = 0):
+        self.groups = [np.flatnonzero(context == c) for c in np.unique(context)]
+        self.batch_size, self.shuffle = batch_size, shuffle
+        self.rng = np.random.default_rng(seed)
+
+    def __iter__(self):
+        batches = []
+        for rows in self.groups:
+            rows = self.rng.permutation(rows) if self.shuffle else rows
+            batches += [
+                rows[i : i + self.batch_size].tolist() for i in range(0, len(rows), self.batch_size)
+            ]
+        order = self.rng.permutation(len(batches)) if self.shuffle else range(len(batches))
+        return iter(batches[i] for i in order)
+
+    def __len__(self) -> int:
+        return sum(-(-len(rows) // self.batch_size) for rows in self.groups)

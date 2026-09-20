@@ -27,7 +27,8 @@ from vcc26.evaluate import (
     residual_pearson,
 )
 from vcc26.features import table_features
-from vcc26.graph import Graph, concat, knn_edges, string_edges
+from vcc26.gnn import DeltaRGAT
+from vcc26.graph import Graph, concat, edges, knn_edges, string_edges
 from vcc26.holdout import HoldoutSpec, build
 from vcc26.model import DeltaMLP, masked_pearson
 from vcc26.predict import blocks, write_prediction
@@ -583,6 +584,126 @@ def check_graph_builds_typed_relations(bundle: Bundle, tmp: Path) -> None:
     assert np.array_equal(loaded.rel, whole.rel) and np.allclose(loaded.weight, whole.weight)
 
 
+def planted_graph(n_genes: int = 80, n_contexts: int = 2, neighbours: int = 3, seed: int = 13):
+    """A table whose residuals are readable only off the graph: a gene's knockdown response is
+    the mean ESM-2 vector of its graph *neighbours* times a gene basis — its own ESM-2 vector
+    says nothing about it. Returns (table, esm names, esm, graph, rng)."""
+    rng = np.random.default_rng(seed)
+    genes = [f"G{i}" for i in range(n_genes)]
+    u = rng.normal(size=(n_genes, 4))
+    basis = rng.normal(0, 0.3, size=(4, n_genes))
+    rows = []
+    for i in range(n_genes):
+        for j in rng.choice([k for k in range(n_genes) if k != i], neighbours, replace=False):
+            rows += [(i, j, 0, 1.0), (j, i, 0, 1.0)]
+    graph = edges(genes, ["experimental"], rows)
+    adjacency = np.zeros((n_genes, n_genes))
+    adjacency[graph.src, graph.dst] = 1
+    residual = (adjacency / adjacency.sum(1, keepdims=True)) @ u @ basis
+    esm = u.astype(np.float32)
+    parts = []
+    for c in range(n_contexts):
+        control = rng.uniform(50, 500, n_genes)
+        lfc = rng.normal(0, 0.2, n_genes)[None, :] + residual + rng.normal(0, 0.02, residual.shape)
+        mean = (control[None, :] + 1) * np.exp(lfc) - 1
+        parts.append(
+            Pseudobulk(
+                f"ctx{c}", genes, genes, mean, np.full(n_genes, 50), control, np.ones(n_genes, bool)
+            )
+        )
+    return PseudobulkTable.concat(parts), genes, esm, graph, rng
+
+
+def fit_rgat(
+    tmp: Path, name: str, table_path: Path, esm_path: Path, graph: Graph, **kwargs
+) -> float:
+    steps = kwargs.pop("steps", 600)
+    data = PseudobulkDataModule(table_path, esm_path, fold=1, batch_size=64, context_batches=True)
+    data.setup()
+    model = DeltaRGAT(
+        data.n_features, len(data.genes), graph, data.node_esm, data.control_expr, **kwargs
+    )
+    trainer = fit(model, data, tmp / "runs", name, max_steps=steps)
+    return float(trainer.callback_metrics["val_pearson"])
+
+
+def check_rgat_reads_responses_off_the_graph(bundle: Bundle, tmp: Path) -> None:
+    """Message passing recovers a neighbourhood-defined response; without a graph it cannot."""
+    table, names, esm, graph, rng = planted_graph()
+    table.save(tmp / "graph_table.npz")
+    torch.save(
+        {n: torch.from_numpy(v) for n, v in zip(names, esm, strict=True)}, tmp / "graph_esm.pt"
+    )
+    args = (tmp / "graph_table.npz", tmp / "graph_esm.pt")
+    common = dict(node_features=("esm", "expr"), hidden=32, heads=2, dropout=0.0, lr=3e-3)
+    torch.manual_seed(SEED)
+    with_graph = fit_rgat(tmp, "rgat-l1", *args, graph, layers=1, **common)
+    torch.manual_seed(SEED)
+    without = fit_rgat(tmp, "rgat-l0", *args, graph, layers=0, **common)
+    shuffled = Graph(
+        graph.genes, graph.relations, graph.src, rng.permutation(graph.dst), graph.rel, graph.weight
+    )
+    torch.manual_seed(SEED)
+    permuted = fit_rgat(tmp, "rgat-perm", *args, shuffled, layers=1, **common)
+    torch.manual_seed(SEED)
+    reference = fit_rgat(tmp, "rgat-pyg", *args, graph, layers=1, layer="pyg", **common)
+    assert with_graph > 0.8, f"val_pearson with the planted graph {with_graph:.3f}"
+    assert without < 0.3 and permuted < 0.3, (
+        f"no graph {without:.3f}, shuffled edges {permuted:.3f}"
+    )
+    assert reference > 0.8, f"PyG's RGATConv on the planted graph scores {reference:.3f}"
+
+    # A response that is linear in ESM-2 (the MLP's planted table) through the same readout
+    # without message passing must reach the MLP's quality.
+    table_path, esm_path = planted_files(tmp)
+    torch.manual_seed(SEED)
+    plain = fit_rgat(tmp, "rgat-mlp", table_path, esm_path, graph=None, layers=0,
+                     node_features=("esm", "expr"), hidden=64, dropout=0.0, lr=3e-3, steps=300,
+                     n_edges=0, n_relations=1)  # fmt: skip
+    assert plain > 0.8, f"layers=0 on the ESM-linear table scores {plain:.3f}"
+
+
+def check_rgat_predictor_enters_each_context(bundle: Bundle, tmp: Path) -> None:
+    """A graph run drives the same predictor; the context is encoded once, then blocks stream."""
+    table_path, esm_path = planted_files(tmp, genes=bundle.genes)
+    rows = [(i, (i + 1) % len(GENES), 0, 1.0) for i in range(len(GENES))]
+    graph = edges(bundle.genes, ["experimental"], rows)
+    data = PseudobulkDataModule(
+        table_path, esm_path, fold=None, batch_size=32, context_batches=True
+    )
+    data.setup()
+    model = DeltaRGAT(data.n_features, len(bundle.genes), graph, data.node_esm, data.control_expr,
+                      node_features=("esm", "expr"), hidden=16, layers=1, heads=2)  # fmt: skip
+    settings = {
+        "model": "rgat",
+        "gene_vectors": True,
+        "relations": ["experimental"],
+        "fold": "none",
+    }
+    fit(model, data, tmp / "runs", "rgat-axis", max_steps=20, settings=settings)
+    run = tmp / "runs" / "rgat-axis"
+    pred = predictor(run, bundle.genes, seed=SEED)
+    assert pred.nodes is None, "encoded before any context"
+    stream = list(blocks(bundle, pred, seed=SEED))
+    assert pred.nodes is not None and pred.nodes.shape == (len(GENES), 16), "enter() did not run"
+    assert len(stream) == len(PERTS) * len(CONTEXTS) and stream[0][1].shape[1] == len(GENES)
+
+    ckpt = torch.load(run / "checkpoints" / "final.ckpt", weights_only=False)
+    buffers = ("edge_", "node_esm", "control_expr")
+    zero = {
+        k: torch.zeros_like(v) if v.dtype.is_floating_point and not k.startswith(buffers) else v
+        for k, v in ckpt["state_dict"].items()
+    }
+    ckpt["state_dict"] = zero
+    torch.save(ckpt, run / "checkpoints" / "zero.ckpt")
+    np.save(run / "generic.npy", np.zeros(len(bundle.genes), dtype=np.float32))
+    silent = predictor(run, bundle.genes, checkpoint="zero.ckpt", seed=SEED)
+    controls = sp.csr_matrix(bundle.load_controls("A").X)
+    silent.enter("A", controls)
+    diff = abs(silent(controls, 1) - controls).tocoo()
+    assert set(diff.col[diff.data != 0].tolist()) == {1}, "a silent graph model moved other genes"
+
+
 def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
     """Signatures recover a planted response, and transfer applies it through the count model."""
     n = N_PLANTED
@@ -694,6 +815,8 @@ CHECKS = (
     check_mlp_predictor_moves_only_what_it_predicts,
     check_review_recovers_the_scale_and_pairs_targets,
     check_graph_builds_typed_relations,
+    check_rgat_reads_responses_off_the_graph,
+    check_rgat_predictor_enters_each_context,
     check_transfer_moves_cells_by_the_signature,
 )
 

@@ -7,6 +7,7 @@
 Runs on CUDA when there is one; MLflow tracks the run when `MLFLOW_TRACKING_URI` is set.
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -37,8 +38,17 @@ def save_run(run_dir: Path, data: PseudobulkDataModule, settings: dict) -> None:
     (run_dir / "genes.txt").write_text("\n".join(data.genes) + "\n")
     np.save(run_dir / "generic.npy", data.generic)
     np.savez_compressed(run_dir / "features.npz", names=np.array(data.esm_names), esm=data.esm)
-    lines = [f"{k} = {v!r}".replace("'", '"') for k, v in settings.items()]
+    lines = [f"{k} = {toml_value(v)}" for k, v in settings.items()]
     (run_dir / "run.toml").write_text("\n".join(lines) + "\n")
+
+
+def toml_value(v) -> str:
+    """A scalar or flat list of scalars as a TOML value (`repr` spells bools as `True`)."""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(toml_value(x) for x in v) + "]"
+    return json.dumps(v) if isinstance(v, str) else repr(v)
 
 
 def fit(

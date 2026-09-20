@@ -63,6 +63,7 @@ def main() -> None:
         weight_decay=args.weight_decay,
     )
     settings = {
+        "model": "mlp",
         "table": str(args.table),
         "fold": args.fold,
         "exclude": list(args.exclude),
