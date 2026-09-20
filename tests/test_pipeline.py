@@ -346,6 +346,10 @@ def check_context_weights_prefer_the_similar_source(bundle: Bundle, tmp: Path) -
     assert np.allclose(measured.get(target, sharp), a, atol=1e-3), "the similar source's response"
     assert np.allclose(measured.get(target, flat), (a + b) / 2, atol=1e-6), "flat = the mean"
     assert np.allclose(measured.get(target), (a + b) / 2), "no weights = the mean"
+    without_b = Measured(table.exclude({"ctxB"}))  # ctxB keeps its control row but has no rows
+    assert np.allclose(without_b.weights(like_a * 0 + np.log1p(table.control[1]), 0.01), [1, 0]), (
+        "a context without rows takes weight"
+    )
 
     # Through the predictor: `enter` with ctxA-like controls makes the measured response ctxA's.
     table_path, esm_path = planted_files(tmp, genes=table.genes)

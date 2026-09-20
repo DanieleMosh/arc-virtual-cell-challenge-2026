@@ -96,9 +96,11 @@ class Measured:
             self.generic = np.zeros_like(self.generic)
 
     def weights(self, expr: np.ndarray, tau: float) -> np.ndarray:
-        """[contexts] softmax(Pearson(log1p control, `expr`) / tau) over the genes both measure."""
-        r = np.zeros(len(self.contexts))
-        for c in range(len(self.contexts)):
+        """[contexts] softmax(Pearson(log1p control, `expr`) / tau) over the genes both measure;
+        a context without rows (excluded for a holdout) gets 0."""
+        r = np.full(len(self.contexts), -np.inf)
+        has_rows = np.bincount(self._context, minlength=len(self.contexts)) > 0
+        for c in np.flatnonzero(has_rows):
             both = self._measured[c] & (expr > 0)
             if both.sum() > 2:
                 r[c] = np.corrcoef(self._control[c, both], expr[both])[0, 1]
