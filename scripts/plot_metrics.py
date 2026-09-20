@@ -41,21 +41,26 @@ def val_metrics(df: pd.DataFrame) -> list[str]:
 
 
 def plot(df: pd.DataFrame, title: str, smooth: int) -> plt.Figure:
-    panels = [("loss", ["train_loss", "val_loss"], True)]
-    panels += [(m, [m], False) for m in val_metrics(df)]
-    panels += [(k, v, False) for k, v in HEALTH.items() if any(c in df for c in v)]
+    panels = [("loss", ["train_loss", "val_loss"])]
+    panels += [(m, [m]) for m in val_metrics(df)]
+    panels += [(k, v) for k, v in HEALTH.items() if any(c in df for c in v)]
     fig, axes = plt.subplots(1, len(panels), figsize=(5.2 * len(panels), 4), squeeze=False)
-    for ax, (name, cols, log) in zip(axes[0], panels, strict=True):
+    for ax, (name, cols) in zip(axes[0], panels, strict=True):
+        drawn = []
         for col in cols:
             if col in df:
                 if col == "train_loss":  # per-batch values behind their rolling mean
                     raw = series(df, col)
-                    ax.plot(raw.index, raw.to_numpy(), color="C0", lw=0.6, alpha=0.25)
+                    ax.plot(raw.index, raw.to_numpy(), color="C0", lw=0.5, alpha=0.12)
                 s = series(df, col, smooth if col == "train_loss" else 1)
                 ax.plot(s.index, s.to_numpy(), label=col, lw=1.2)
+                drawn.append(s)
                 if col.startswith("val_") and col != "val_loss":  # mark the best epoch
                     ax.axvline(s.idxmax(), color="grey", lw=0.8, ls="--")
-        ax.set(title=name, xlabel="step", yscale="log" if log else "linear")
+        if name == "loss" and drawn:  # zoom on the smoothed curves; the batch trace is clipped
+            lo, hi = min(s.min() for s in drawn), max(s.max() for s in drawn)
+            ax.set_ylim(lo - 0.15 * (hi - lo), hi + 0.15 * (hi - lo))
+        ax.set(title=name, xlabel="step")
         ax.grid(alpha=0.3)
         ax.legend(fontsize=8)
     fig.suptitle(title)
