@@ -4,7 +4,8 @@ Usage: [MLFLOW_TRACKING_URI=...] uv run --extra train --extra gnn scripts/train_
            --table models/pseudobulk/all.npz --esm SUPPORT_SET/ESM2_pert_features.pt \
            --graph models/graph/string.npz --output-dir models/runs [--name NAME] [--max-steps N]
            [--fold K|none] [--exclude CONTEXT ...] [--drop-targets pert_counts.csv]
-           [--relations experimental,database,...] [--node-features esm,expr] [--no-gene-vectors]
+           [--relations experimental,database,...] [--node-features esm,expr,response]
+           [--knockdown-relation K] [--no-gene-vectors]
            [--layers 2] [--hidden 128] [--heads 4] [--seed S]
 
 Same table, folds, holdout options and validation metric as `train_mlp.py`; batches are drawn
@@ -21,7 +22,7 @@ import pandas as pd
 
 from vcc26.data import PseudobulkDataModule
 from vcc26.gnn import DeltaRGAT
-from vcc26.graph import Graph
+from vcc26.graph import Graph, concat, knn_edges
 from vcc26.training import fit
 
 
@@ -37,7 +38,15 @@ def main() -> None:
     parser.add_argument("--exclude", nargs="*", default=[], help="contexts kept out of training")
     parser.add_argument("--drop-targets", type=Path, default=None, help="a pert_counts.csv")
     parser.add_argument("--relations", default=None, help="comma list; default: all in the graph")
-    parser.add_argument("--node-features", default="esm,expr", help="comma list of esm,expr")
+    parser.add_argument(
+        "--node-features", default="esm,expr", help="comma list of esm,expr,response"
+    )
+    parser.add_argument(
+        "--knockdown-relation",
+        type=int,
+        default=0,
+        help="add a `knockdown` relation: each gene's K nearest by training-row signature",
+    )
     parser.add_argument(
         "--no-gene-vectors", action="store_true", help="no learned per-gene readout"
     )
@@ -70,12 +79,18 @@ def main() -> None:
         raise SystemExit(f"{args.graph} is not on the table's gene axis")
     if args.relations:
         graph = graph.select(args.relations.split(","))
+    if args.knockdown_relation:
+        signatures = data.node_response[:, :-1] * data.node_response[:, -1:]
+        graph = concat(
+            [graph, knn_edges(data.genes, signatures, args.knockdown_relation, "knockdown")]
+        )
     model = DeltaRGAT(
         data.n_features,
         len(data.genes),
         graph,
         data.node_esm,
         data.control_expr,
+        data.node_response,
         node_features=tuple(args.node_features.split(",")),
         gene_vectors=not args.no_gene_vectors,
         layer=args.layer,
@@ -92,6 +107,7 @@ def main() -> None:
         "graph": str(args.graph),
         "relations": graph.relations,
         "node_features": args.node_features.split(","),
+        "knockdown_relation": args.knockdown_relation,
         "gene_vectors": not args.no_gene_vectors,
         "layers": args.layers,
         "layer": args.layer,

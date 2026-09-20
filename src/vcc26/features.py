@@ -1,4 +1,5 @@
-"""Model inputs: what a target gene is (ESM-2) and how much of it the context expresses."""
+"""Model inputs: what a target gene is (ESM-2), how much of it the context expresses, and — for
+genes some training context knocked down — what its knockdown did (`response_features`)."""
 
 from pathlib import Path
 
@@ -48,3 +49,37 @@ def table_features(table, esm_names: list[str], esm: np.ndarray) -> tuple[np.nda
     embedding = np.where(known[:, None], esm[np.maximum(rows, 0)], 0.0)
     expression = target_expression(table.control[table.context], table.genes, list(table.target))
     return np.hstack([embedding, expression[:, None]]).astype(np.float32), known
+
+
+def response_features(table, keep: np.ndarray, k: int = 64, seed: int = 0) -> np.ndarray:
+    """[genes, k + 1] per-gene knockdown signature from the rows selected by `keep`, PCA-reduced.
+
+    A gene's signature is its mean fold change over the selected rows that target it (over the
+    genes each row's context measures), its own gene zeroed — the knockdown is the cause, not
+    part of the response. The PCA is fit on those signatures; the last column flags the genes
+    that have one, the others are zero. Pass the *training* rows as `keep`: a validation
+    target then has no signature, exactly like a target no context ever perturbed.
+    """
+    n_genes = len(table.genes)
+    out = np.zeros((n_genes, k + 1), dtype=np.float32)
+    index = {g: i for i, g in enumerate(table.genes)}
+    rows = np.flatnonzero(keep & np.isin(table.target, table.genes))
+    if len(rows) == 0:
+        return out
+    lfc, mask = table.lfc()[rows], table.mask()[rows]
+    targets = np.array([index[t] for t in table.target[rows]])
+    order = np.argsort(targets, kind="stable")
+    uniq, starts = np.unique(targets[order], return_index=True)
+    total = np.add.reduceat(lfc[order] * mask[order], starts, axis=0)
+    count = np.add.reduceat(mask[order].astype(float), starts, axis=0)
+    signature = np.where(count > 0, total / np.maximum(count, 1), 0.0)
+    signature[np.arange(len(uniq)), uniq] = 0.0
+    x = torch.as_tensor(signature, dtype=torch.float32)
+    x = x - x.mean(0)
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        _, _, v = torch.pca_lowrank(x, q=min(k, *x.shape), center=False, niter=4)
+    z = x @ v
+    out[uniq, : z.shape[1]] = (z / z.std().clamp_min(1e-8)).numpy()
+    out[uniq, -1] = 1.0
+    return out

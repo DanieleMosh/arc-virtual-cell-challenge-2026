@@ -1,15 +1,16 @@
 """A relational graph attention network over the gene axis: target node -> response per gene.
 
 Nodes are the model's genes; edges are the typed relations of a `Graph` (`vcc26.graph`). Node
-features are what the trial asks for — the gene's ESM-2 components and/or its expression in
-the context's controls — encoded and passed through relational graph attention layers
-(Busbridge et al. 2019; `RGATLayer` here, or PyTorch Geometric's `RGATConv` with
-`layer="pyg"`). The target's node vector then scores every gene with two bilinear terms, one
-of them expression-weighted, plus a per-gene gain and bias. On the gene side of the
-readout a learned per-gene vector is added (`gene_vectors`): every gene is an output in every
-row, so it is always trained — unlike a learned *target*-side embedding, which an unseen target
-would enter untrained. Same batches, loss and validation metric as the MLP (`DeltaModel`); the
-difference is that the response of an unseen target is read off its neighbourhood.
+features are what the trial asks for — the gene's ESM-2 components, its expression in the
+context's controls and/or its knockdown signature from the training rows — encoded and passed
+through relational graph attention layers (Busbridge et al. 2019; `RGATLayer` here, or PyTorch
+Geometric's `RGATConv` with `layer="pyg"`). The target's node vector then scores every gene
+with two bilinear terms, one of them expression-weighted, plus a per-gene gain and bias. On
+the gene side of the readout a learned per-gene vector is added (`gene_vectors`): every gene
+is an output in every row, so it is always trained — unlike a learned *target*-side embedding,
+which an unseen target would enter untrained. Same batches, loss and validation metric as the
+MLP (`DeltaModel`); the difference is that the response of an unseen target is read off its
+neighbourhood.
 """
 
 import numpy as np
@@ -20,7 +21,7 @@ from torch.nn import functional as F
 from vcc26.graph import Graph
 from vcc26.model import DeltaModel
 
-NODE_FEATURES = ("esm", "expr")
+NODE_FEATURES = ("esm", "expr", "response")
 GAIN_INIT = 0.01
 LAYERS = ("rgat", "pyg")
 
@@ -80,6 +81,7 @@ class DeltaRGAT(DeltaModel):
         graph: Graph | None = None,
         node_esm: np.ndarray | None = None,
         control_expr: np.ndarray | None = None,
+        node_response: np.ndarray | None = None,
         node_features: tuple[str, ...] = ("esm", "expr"),
         gene_vectors: bool = True,
         layer: str = "rgat",
@@ -92,9 +94,12 @@ class DeltaRGAT(DeltaModel):
         n_edges: int | None = None,
         n_relations: int | None = None,
         n_contexts: int | None = None,
+        n_response: int | None = None,
     ):
-        """`graph`, `node_esm` [genes, esm dims + 1] and `control_expr` [contexts, genes] (log1p
-        CP10k of each training context's controls) fill buffers a checkpoint later refills."""
+        """`graph`, `node_esm` [genes, esm dims + 1], `control_expr` [contexts, genes] (log1p
+        CP10k of each training context's controls) and `node_response` [genes, k + 1] (the
+        gene's knockdown signature where a training row has one, see
+        `vcc26.features.response_features`) fill buffers a checkpoint later refills."""
         if layer not in LAYERS:
             raise ValueError(f"unknown layer {layer!r}; choose from {LAYERS}")
         unknown = set(node_features) - set(NODE_FEATURES)
@@ -104,8 +109,10 @@ class DeltaRGAT(DeltaModel):
             n_edges, n_relations = len(graph), len(graph.relations)
         if control_expr is not None:
             n_contexts = len(control_expr)
+        if node_response is not None:
+            n_response = node_response.shape[1]
         super().__init__(n_features, n_genes, lr, weight_decay)
-        self.save_hyperparameters(ignore=["graph", "node_esm", "control_expr"])
+        self.save_hyperparameters(ignore=["graph", "node_esm", "control_expr", "node_response"])
         self.node_features = tuple(node_features)
 
         self.register_buffer("edge_index", torch.zeros(2, n_edges, dtype=torch.long))
@@ -113,6 +120,7 @@ class DeltaRGAT(DeltaModel):
         self.register_buffer("edge_attr", torch.zeros(n_edges, 1))
         self.register_buffer("node_esm", torch.zeros(n_genes, n_features + 1))
         self.register_buffer("control_expr", torch.zeros(n_contexts or 0, n_genes))
+        self.register_buffer("node_response", torch.zeros(n_genes, n_response or 0))
         if graph is not None:
             self.edge_index = torch.from_numpy(np.stack([graph.src, graph.dst]))
             self.edge_type = torch.from_numpy(graph.rel)
@@ -121,12 +129,18 @@ class DeltaRGAT(DeltaModel):
             self.node_esm = torch.as_tensor(node_esm, dtype=torch.float32)
         if control_expr is not None:
             self.control_expr = torch.as_tensor(control_expr, dtype=torch.float32)
+        if node_response is not None:
+            self.node_response = torch.as_tensor(node_response, dtype=torch.float32)
+        if "response" in node_features and not (n_response or 0):
+            raise ValueError("node feature 'response' needs node_response")
 
         in_dim = 0
         if "esm" in node_features:
             in_dim += n_features + 1
         if "expr" in node_features:
             in_dim += 1
+        if "response" in node_features:
+            in_dim += n_response
         self.encoder = nn.Linear(in_dim, hidden)
         self.gene_vectors = nn.Embedding(n_genes, hidden) if gene_vectors else None
         if self.gene_vectors is not None:
@@ -158,6 +172,8 @@ class DeltaRGAT(DeltaModel):
             parts.append(self.node_esm)
         if "expr" in self.node_features:
             parts.append(expr[:, None])
+        if "response" in self.node_features:
+            parts.append(self.node_response)
         h = self.encoder(torch.cat(parts, dim=1))
         for conv, norm in zip(self.convs, self.norms, strict=True):
             if isinstance(conv, RGATLayer):
