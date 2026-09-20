@@ -21,14 +21,29 @@ def rates(lfc: np.ndarray, scale: float = 1.0, max_abs: float = MAX_ABS_LFC) -> 
     return np.exp(np.clip(scale * np.asarray(lfc, dtype=np.float64), -max_abs, max_abs))
 
 
+def dispersion(x: np.ndarray) -> np.ndarray:
+    """Per-gene overdispersion of counts [cells x genes]: `var = mean + phi * mean^2`, phi >= 0."""
+    mean, var = x.mean(0), x.var(0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        phi = np.where(mean > 0, (var - mean) / np.maximum(mean, 1e-12) ** 2, 0.0)
+    return np.clip(phi, 0.0, None)
+
+
 def resample(
-    x: sp.csr_matrix, rate: np.ndarray, rng: np.random.Generator, keep_library: bool = True
+    x: sp.csr_matrix,
+    rate: np.ndarray,
+    rng: np.random.Generator,
+    keep_library: bool = True,
+    overdispersed: bool = True,
 ) -> sp.csr_matrix:
     """Cells `x` [cells x genes, integer counts] with gene g's expected total scaled by rate[g].
 
     `keep_library` rescales the factors by the block's own composition so the expected
     library size is unchanged, which is what a fold change between CP10k profiles means.
-    A rate of all ones returns the cells as they are.
+    A rate of all ones returns the cells as they are. Added counts are gamma-Poisson with each
+    gene's own overdispersion (from the cells given), so an increased gene keeps a realistic
+    spread; `overdispersed=False` adds plain Poisson counts, which are tighter than real cells
+    and get a small shift called significant more easily than a real one would be.
     """
     x = sp.csr_matrix(x, dtype=np.float32)
     rate = np.asarray(rate, dtype=np.float64)
@@ -47,6 +62,15 @@ def resample(
     up = np.flatnonzero(rate > 1 + UNCHANGED)
     if up.size:
         expected = depth[:, None] * (composition[up] * (rate[up] - 1))[None, :]
+        if overdispersed:
+            phi = dispersion(x[:, up].toarray())
+            noisy = phi > 1e-6
+            shape = np.where(noisy, 1.0 / np.where(noisy, phi, 1.0), 1.0)
+            expected = np.where(
+                noisy[None, :],
+                rng.gamma(shape[None, :], expected * np.where(noisy, phi, 1.0)[None, :]),
+                expected,
+            )
         added = sp.csr_matrix(rng.poisson(expected).astype(np.float32))
         out = out + sp.csr_matrix((added.data, up[added.indices], added.indptr), shape=out.shape)
     out = sp.csr_matrix(out)

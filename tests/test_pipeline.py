@@ -604,6 +604,22 @@ def check_resample_keeps_the_noise(bundle: Bundle, tmp: Path) -> None:
     smooth = np.rint(depth * (ref.sum(0) / ref.sum())[None, :])
     assert called(smooth, ref) > 0.2 * n_genes, "the rounding artifact this guards against is gone"
 
+    # Real cells are overdispersed; the added counts must be too, or a there-and-back null on
+    # such cells would come back tighter than it went in and get called.
+    gene_mean = np.geomspace(0.05, 50, n_genes)
+    rates_ = rng.gamma(2.0, 1 / 2.0, size=(600, n_genes)) * gene_mean[None, :]  # phi = 0.5
+    od = sp.csr_matrix(rng.poisson(rates_).astype(np.float32))
+    held, ref = od[:300], od[300:].toarray()
+    nulls = {}
+    for od_flag in (False, True):
+        r = np.random.default_rng(1)
+        back = resample(held, planted, r, False, overdispersed=od_flag)
+        nulls[od_flag] = called(
+            resample(back, 1 / planted, r, False, overdispersed=od_flag).toarray(), ref
+        )
+    assert nulls[True] <= 0.08 * n_genes and 3 * nulls[True] < nulls[False], f"null calls {nulls}"
+    assert abs(resample(od, planted, rng, False).sum(0) / od.sum(0) - planted).mean() < 0.05
+
 
 CHECKS = (
     check_resample_keeps_the_noise,
