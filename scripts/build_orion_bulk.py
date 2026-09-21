@@ -17,6 +17,7 @@ output, so an interrupted run resumes. The result has the layout of Replogle's p
 import argparse
 import json
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import anndata as ad
@@ -80,6 +81,7 @@ def main() -> None:
         "--cache", type=Path, default=None, help="where shards land (default: by -o)"
     )
     parser.add_argument("--keep", action="store_true", help="keep the shards after summing them")
+    parser.add_argument("--downloads", type=int, default=4, help="shards fetched at a time")
     args = parser.parse_args()
     cache = args.cache or args.output.parent / "shards"
     cache.mkdir(parents=True, exist_ok=True)
@@ -99,10 +101,14 @@ def main() -> None:
         done, sums, cells = list(saved["done"]), saved["sums"], saved["cells"]
         rows = {t: i for i, t in enumerate(saved["targets"])}
     shards = shard_names(args.line)
-    for n, rel in enumerate(shards):
-        if rel in done:
-            continue
-        path = fetch(rel, cache)
+    pending = [rel for rel in shards if rel not in done]
+    pool = ThreadPoolExecutor(max_workers=args.downloads)  # the download is the slow part
+    ahead = {rel: pool.submit(fetch, rel, cache) for rel in pending[: 2 * args.downloads]}
+    for n, rel in enumerate(pending):
+        path = ahead.pop(rel).result()
+        if n + 2 * args.downloads < len(pending):
+            nxt = pending[n + 2 * args.downloads]
+            ahead[nxt] = pool.submit(fetch, nxt, cache)
         names, part, count = shard_sums(path, columns, len(genes))
         new = [t for t in names if t not in rows]
         rows.update({t: len(rows) + i for i, t in enumerate(new)})
@@ -114,7 +120,7 @@ def main() -> None:
         done.append(rel)
         if not args.keep:
             path.unlink()
-        if (n + 1) % 10 == 0 or n + 1 == len(shards):
+        if (n + 1) % 10 == 0 or n + 1 == len(pending):
             np.savez(
                 state, done=np.array(done), sums=sums, cells=cells, targets=np.array(list(rows))
             )
