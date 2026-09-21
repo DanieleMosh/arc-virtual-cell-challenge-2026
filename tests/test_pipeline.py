@@ -753,6 +753,21 @@ def check_rgat_predictor_enters_each_context(bundle: Bundle, tmp: Path) -> None:
     diff = abs(silent(controls, 1) - controls).tocoo()
     assert set(diff.col[diff.data != 0].tolist()) == {1}, "a silent graph model moved other genes"
 
+    # A run from before the response features: no such buffers or hyperparameters in its file.
+    plain = DeltaRGAT(data.n_features, len(bundle.genes), graph, data.node_esm, data.control_expr,
+                      hidden=16, layers=1, heads=2)  # fmt: skip
+    fit(plain, data, tmp / "runs", "rgat-old", max_steps=5, settings={"model": "rgat"})
+    old = tmp / "runs" / "rgat-old" / "checkpoints" / "final.ckpt"
+    ckpt = torch.load(old, weights_only=False)
+    for name in ("node_response", "kd_index", "kd_attr", "kd_ctx"):
+        del ckpt["state_dict"][name]
+    for name in ("n_response", "n_knockdown"):
+        del ckpt["hyper_parameters"][name]
+    torch.save(ckpt, old)
+    reloaded = predictor(tmp / "runs" / "rgat-old", bundle.genes, seed=SEED)
+    reloaded.enter("A", controls)
+    assert reloaded.nodes.shape == (len(GENES), 16), "an older run no longer loads"
+
 
 def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
     """Signatures recover a planted response, and transfer applies it through the count model."""

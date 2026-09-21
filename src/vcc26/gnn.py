@@ -193,6 +193,11 @@ class DeltaRGAT(DeltaModel):
         self.gain = nn.Parameter(torch.full((n_genes,), GAIN_INIT))
         self.bias = nn.Parameter(torch.zeros(n_genes))
 
+    def on_load_checkpoint(self, checkpoint: dict) -> None:
+        """Runs trained before the response features carry no such buffers: keep them empty."""
+        for name in ("node_response", "kd_index", "kd_attr", "kd_ctx"):
+            checkpoint["state_dict"].setdefault(name, getattr(self, name))
+
     def encode(self, expr: torch.Tensor, ctx: int | None = None) -> torch.Tensor:
         """Node embeddings [genes, hidden] for a context given its control expression [genes].
 
