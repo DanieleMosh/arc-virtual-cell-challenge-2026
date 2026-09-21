@@ -716,8 +716,14 @@ def check_rgat_predictor_enters_each_context(bundle: Bundle, tmp: Path) -> None:
         table_path, esm_path, fold=None, batch_size=32, context_batches=True
     )
     data.setup()
+    # With the response features and the knockdown edges, as a trial trains it: the checkpoint
+    # must reload into a model built from its hyperparameters alone.
+    kd = [
+        knn_edges(bundle.genes, r[:, :-1] * r[:, -1:], 2, "knockdown") for r in data.node_response
+    ]
     model = DeltaRGAT(data.n_features, len(bundle.genes), graph, data.node_esm, data.control_expr,
-                      node_features=("esm", "expr"), hidden=16, layers=1, heads=2)  # fmt: skip
+                      data.node_response, kd, node_features=("esm", "expr", "response"),
+                      hidden=16, layers=1, heads=2)  # fmt: skip
     settings = {
         "model": "rgat",
         "gene_vectors": True,
@@ -733,7 +739,7 @@ def check_rgat_predictor_enters_each_context(bundle: Bundle, tmp: Path) -> None:
     assert len(stream) == len(PERTS) * len(CONTEXTS) and stream[0][1].shape[1] == len(GENES)
 
     ckpt = torch.load(run / "checkpoints" / "final.ckpt", weights_only=False)
-    buffers = ("edge_", "node_esm", "control_expr")
+    buffers = ("edge_", "node_esm", "control_expr", "node_response", "kd_")
     zero = {
         k: torch.zeros_like(v) if v.dtype.is_floating_point and not k.startswith(buffers) else v
         for k, v in ckpt["state_dict"].items()

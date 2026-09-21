@@ -128,7 +128,8 @@ class DeltaRGAT(DeltaModel):
         self.register_buffer("edge_attr", torch.zeros(n_edges, 1))
         self.register_buffer("node_esm", torch.zeros(n_genes, n_features + 1))
         self.register_buffer("control_expr", torch.zeros(n_contexts or 0, n_genes))
-        self.register_buffer("node_response", torch.zeros(0, n_genes, n_response or 0))
+        n_tables = (n_contexts or 0) + 1 if n_response else 0  # one per context + all rows
+        self.register_buffer("node_response", torch.zeros(n_tables, n_genes, n_response or 0))
         # The knockdown relation's edges, tagged with the context they are for (the last tag,
         # n_contexts, is the all-rows set a new context uses); relation id = the graph's count.
         self.register_buffer("kd_index", torch.zeros(2, n_knockdown or 0, dtype=torch.long))
