@@ -40,6 +40,7 @@ from vcc26.pseudobulk import (
     agreement,
     from_h5,
     from_replogle_bulk,
+    from_singlecell,
 )
 from vcc26.review import METRICS, RAW, load, markdown, scale_maps, summarize
 from vcc26.sampling import SampledSets
@@ -530,6 +531,33 @@ def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> No
     assert shared == 1 and np.isclose(r, 1.0), "a pseudobulk does not agree with itself"
 
 
+def check_singlecell_screen_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
+    """A published raw single-cell screen: cells summed per target in chunks, symbols mapped,
+    thin targets dropped — and the same fold changes as the bulk reader gives."""
+    rng = np.random.default_rng(3)
+    symbols = ["AAA", "BBB", "BBB", "DDD", "EEE", "OTHER"]
+    rate = np.array([40.0, 50.0, 50.0, 80.0, 20.0, 10.0])
+    knocked = rate * np.array([1.0, 0.1, 0.1, 1.0, 2.0, 1.0])  # BBB /10, EEE x2
+    labels = ["non-targeting"] * 300 + ["BBB"] * 200 + ["CCC"] * 5
+    lam = np.vstack([rate] * 300 + [knocked] * 200 + [rate] * 5)
+    x = sp.csr_matrix(rng.poisson(lam).astype(np.float32))
+    obs = pd.DataFrame({"gene": labels}, index=[f"cell{i}" for i in range(len(labels))])
+    var = pd.DataFrame({"gene_name": symbols}, index=[f"ENSG{i:02d}" for i in range(6)])
+    path = tmp / "screen_raw_singlecell_01.h5ad"
+    ad.AnnData(X=x, obs=obs, var=var).write_h5ad(path)
+
+    screen = from_singlecell(path, GENES, "screen", min_cells=20, chunk=128)
+    assert screen.context == "screen" and screen.targets == ["BBB"], screen.targets
+    assert screen.n_cells.tolist() == [200], screen.n_cells
+    assert screen.measured.tolist() == [True, True, False, True, True, False], screen.measured
+    assert np.isclose(screen.control.sum(), 1e4) and np.isclose(screen.mean.sum(), 1e4), "cp10k"
+    lfc = PseudobulkTable.concat([screen]).lfc()[0]
+    shift = lfc[[0, 3]].mean()
+    assert np.isclose(lfc[1] - shift, np.log(0.1), atol=0.05), f"BBB (two symbols summed): {lfc}"
+    assert np.isclose(lfc[4] - shift, np.log(2), atol=0.05), f"EEE: {lfc}"
+    assert lfc[2] == 0 and lfc[5] == 0, "unmeasured genes carry a response"
+
+
 def check_review_recovers_the_scale_and_pairs_targets(bundle: Bundle, tmp: Path) -> None:
     """Scored files -> leaderboard-scale intervals and paired gains, from the files alone."""
     rng = np.random.default_rng(21)
@@ -878,6 +906,7 @@ CHECKS = (
     check_model_space_round_trip,
     check_pseudobulk_table_holds_fold_changes,
     check_replogle_bulk_lands_on_the_model_axis,
+    check_singlecell_screen_lands_on_the_model_axis,
     check_residual_pearson_ranks_predictors,
     check_datamodule_serves_unseen_target_folds,
     check_response_features_never_see_the_row,

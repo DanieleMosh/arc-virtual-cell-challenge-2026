@@ -14,6 +14,7 @@ from pathlib import Path
 
 import anndata as ad
 import numpy as np
+import scipy.sparse as sp
 
 from vcc26.holdout import to_counts
 from vcc26.signatures import CONTROL, grouped_sums
@@ -93,6 +94,57 @@ def from_replogle_bulk(path: Path | str, genes: list[str], min_cells: int = 20) 
         cp10k(merged[keep]).astype(np.float32),
         n_cells[keep].astype(np.int64),
         cp10k(sums[symbol == CONTROL].sum(0)).astype(np.float32),
+        measured,
+    )
+
+
+def from_singlecell(
+    path: Path | str,
+    genes: list[str],
+    context: str,
+    pert_col: str = "gene",
+    min_cells: int = 20,
+    chunk: int = 5000,
+) -> Pseudobulk:
+    """A published raw single-cell screen (`*_raw_singlecell_01.h5ad` of Replogle et al. 2022 or
+    Nadig et al. 2025), on `genes`, streamed in row chunks.
+
+    obs[`pert_col`] names each cell's target symbol (controls: `non-targeting`); var is Ensembl
+    ids with a `gene_name` column. Counts are summed per target, genes matched to `genes` by
+    symbol as in `from_replogle_bulk`; targets with fewer than `min_cells` cells are dropped.
+    """
+    adata = ad.read_h5ad(path, backed="r")
+    labels = adata.obs[pert_col].astype(str).to_numpy()
+    names = sorted(set(labels))
+    if CONTROL not in names:
+        raise ValueError(f"{path}: no '{CONTROL}' cells in obs['{pert_col}']")
+    code = {g: i for i, g in enumerate(names)}
+    codes = np.array([code[g] for g in labels])
+    symbols = adata.var["gene_name"] if "gene_name" in adata.var else adata.var_names
+    index = {g: i for i, g in enumerate(genes)}
+    cols = np.array([index.get(g, -1) for g in symbols.astype(str)])
+    raw = np.zeros((len(names), adata.n_vars))
+    for start in range(0, adata.n_obs, chunk):
+        stop = min(start + chunk, adata.n_obs)
+        onehot = sp.csr_matrix(
+            (np.ones(stop - start), (codes[start:stop], np.arange(stop - start))),
+            shape=(len(names), stop - start),
+        )
+        raw += onehot @ sp.csr_matrix(adata[start:stop].to_memory().X)
+    adata.file.close()
+    sums = np.zeros((len(names), len(genes)))
+    np.add.at(sums.T, cols[cols >= 0], raw.T[cols >= 0])
+    measured = np.zeros(len(genes), dtype=bool)
+    measured[cols[cols >= 0]] = True
+    n_cells = np.bincount(codes, minlength=len(names))
+    keep = [i for i, g in enumerate(names) if g != CONTROL and n_cells[i] >= min_cells]
+    return Pseudobulk(
+        context,
+        genes,
+        [names[i] for i in keep],
+        cp10k(sums[keep]).astype(np.float32),
+        n_cells[keep].astype(np.int64),
+        cp10k(sums[code[CONTROL]]).astype(np.float32),
         measured,
     )
 

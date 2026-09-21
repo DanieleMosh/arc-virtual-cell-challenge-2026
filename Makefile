@@ -119,13 +119,23 @@ replogle: ## Download the Replogle 2022 pseudobulk files into $(REPLOGLE)
 	cd $(REPLOGLE) && curl -sSL -C - -o K562_essential_raw_bulk_01.h5ad https://ndownloader.figshare.com/files/35773070
 	cd $(REPLOGLE) && shasum -a 256 -c $(CURDIR)/configs/replogle.sha256
 
-# With the Replogle files present, the table includes them (and says how many of the
+NADIG ?= data/nadig
+NADIG_GEO = https://ftp.ncbi.nlm.nih.gov/geo/series/GSE264nnn/GSE264667/suppl
+NADIG_SCREENS = GSE264667_hepg2_raw_singlecell_01 GSE264667_jurkat_raw_singlecell_01
+nadig: ## Download the Nadig 2025 HepG2/Jurkat essential-gene screens (14 GB) into $(NADIG)
+	mkdir -p $(NADIG)
+	cd $(NADIG) && for f in $(NADIG_SCREENS); do curl -sSL -C - -o $$f.h5ad $(NADIG_GEO)/$$f.h5ad; done
+	cd $(NADIG) && shasum -a 256 -c $(CURDIR)/configs/nadig.sha256
+
+# With the Replogle and Nadig files present, the table includes them (and says how many of the
 # round's targets it then measures); without, it is the support set alone.
 BULK_FILES = $(wildcard $(addsuffix .h5ad,$(addprefix $(REPLOGLE)/,$(REPLOGLE_BULK))))
+SCREEN_FILES = $(wildcard $(addsuffix .h5ad,$(addprefix $(NADIG)/,$(NADIG_SCREENS))))
 pseudobulk: ## Build the pseudobulk response table into $(PSEUDOBULK)
 	uv run scripts/build_pseudobulk.py \
 		$(addsuffix .h5,$(addprefix $(SUPPORT_SET)/,$(SUPPORT_CONTEXTS))) -o $(PSEUDOBULK) \
-		$(if $(BULK_FILES),--replogle $(BULK_FILES)) --targets $(DATA)/pert_counts.csv
+		$(if $(BULK_FILES),--replogle $(BULK_FILES)) \
+		$(if $(SCREEN_FILES),--singlecell $(SCREEN_FILES)) --targets $(DATA)/pert_counts.csv
 
 # Gene relations for the GNN: STRING v12 human (CC BY 4.0), evidence channels as relation types,
 # plus an ESM-2 similarity kNN. `make relations` downloads ~140 MB (sha256-pinned); `make graph`
