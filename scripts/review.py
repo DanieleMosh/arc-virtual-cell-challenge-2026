@@ -43,9 +43,11 @@ def plot(summary: pd.DataFrame, baseline: str, entry: dict | None, run: Path | N
     for i, name in enumerate(names):
         g = summary[summary.candidate == name].set_index("metric")
         y = [g.loc[m, "score"] for m in metrics] + [g.loc["overall", "score"]]
+        # A ratio-of-sums metric (mse) is scored on the pooled panel, its interval comes from
+        # per-target values: the score can sit outside it, and a bar cannot be negative.
         err = [
-            [g.loc[m, "score"] - g.loc[m, "lo"] for m in metrics] + [0],
-            [g.loc[m, "hi"] - g.loc[m, "score"] for m in metrics] + [0],
+            [max(g.loc[m, "score"] - g.loc[m, "lo"], 0) for m in metrics] + [0],
+            [max(g.loc[m, "hi"] - g.loc[m, "score"], 0) for m in metrics] + [0],
         ]
         off = (i - (len(names) - 1) / 2) * 0.8 / max(len(names), 1)
         ax.errorbar([k + off for k in x], y, yerr=err, fmt="o", ms=4, capsize=2, label=name)
