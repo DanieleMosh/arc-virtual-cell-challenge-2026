@@ -5,6 +5,7 @@ so it needs no downloaded data and runs in CI.
 """
 
 import importlib.util
+import sys
 import tempfile
 from pathlib import Path
 
@@ -558,6 +559,34 @@ def check_singlecell_screen_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -
     assert lfc[2] == 0 and lfc[5] == 0, "unmeasured genes carry a response"
 
 
+def check_orion_shards_sum_into_a_bulk_file(bundle: Bundle, tmp: Path) -> None:
+    """An X-Atlas/Orion shard (sparse token/count lists per cell) sums per target onto the
+    model's genes, cells failing the guide filter left out. Needs pyarrow (the `state` extra)."""
+    if not importlib.util.find_spec("pyarrow"):
+        return
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
+    from build_orion_bulk import shard_sums
+
+    # tokens 0..3 -> AAA, BBB, (off the axis), BBB again; four cells, the last fails the filter
+    columns = np.array([0, 1, -1, 1])
+    table = pa.table(
+        {
+            "gene_token_id": [[0, 1], [1, 3], [0, 2], [0]],
+            "gene_expression": [[5.0, 2.0], [1.0, 4.0], [3.0, 9.0], [100.0]],
+            "gene_target": ["Non-Targeting", "BBB", "BBB", "BBB"],
+            "pass_guide_filter": [1, 1, 1, 0],
+        }
+    )
+    pq.write_table(table, tmp / "LINE_Batch1.parquet")
+    names, sums, cells = shard_sums(tmp / "LINE_Batch1.parquet", columns, len(GENES))
+    assert names == ["BBB", "Non-Targeting"] and cells.tolist() == [2, 1], (names, cells)
+    assert sums[0, :2].tolist() == [3.0, 5.0], f"BBB tokens summed, filtered cell out: {sums[0]}"
+    assert sums[1, :2].tolist() == [5.0, 2.0] and sums[:, 2:].sum() == 0, sums
+
+
 def check_review_recovers_the_scale_and_pairs_targets(bundle: Bundle, tmp: Path) -> None:
     """Scored files -> leaderboard-scale intervals and paired gains, from the files alone."""
     rng = np.random.default_rng(21)
@@ -907,6 +936,7 @@ CHECKS = (
     check_pseudobulk_table_holds_fold_changes,
     check_replogle_bulk_lands_on_the_model_axis,
     check_singlecell_screen_lands_on_the_model_axis,
+    check_orion_shards_sum_into_a_bulk_file,
     check_residual_pearson_ranks_predictors,
     check_datamodule_serves_unseen_target_folds,
     check_response_features_never_see_the_row,

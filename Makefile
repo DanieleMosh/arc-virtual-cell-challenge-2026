@@ -127,9 +127,18 @@ nadig: ## Download the Nadig 2025 HepG2/Jurkat essential-gene screens (14 GB) in
 	cd $(NADIG) && for f in $(NADIG_SCREENS); do curl -sSL -C - -o $$f.h5ad $(NADIG_GEO)/$$f.h5ad; done
 	cd $(NADIG) && shasum -a 256 -c $(CURDIR)/configs/nadig.sha256
 
-# With the Replogle and Nadig files present, the table includes them (and says how many of the
-# round's targets it then measures); without, it is the support set alone.
-BULK_FILES = $(wildcard $(addsuffix .h5ad,$(addprefix $(REPLOGLE)/,$(REPLOGLE_BULK))))
+# X-Atlas/Orion (Huang et al. 2025, CC BY-NC-SA 4.0): genome-wide screens in HCT116 and HEK293T,
+# streamed shard by shard from Hugging Face (126 GB pass through, ~1.5 GB stay) — hours, resumable.
+ORION ?= data/orion
+ORION_BULK = HCT116_orion_bulk_01 HEK293T_orion_bulk_01
+orion: ## Pseudobulk X-Atlas/Orion's two genome-wide screens into $(ORION)
+	for line in HCT116 HEK293T; do uv run --extra state scripts/build_orion_bulk.py $$line \
+		--genes $(SUPPORT_SET)/gene_names.csv -o $(ORION)/$${line}_orion_bulk_01.h5ad; done
+
+# With the Replogle, X-Atlas and Nadig files present, the table includes them (and says how many
+# of the round's targets it then measures); without, it is the support set alone.
+BULK_FILES = $(wildcard $(addsuffix .h5ad,$(addprefix $(REPLOGLE)/,$(REPLOGLE_BULK)))) \
+             $(wildcard $(addsuffix .h5ad,$(addprefix $(ORION)/,$(ORION_BULK))))
 SCREEN_FILES = $(wildcard $(addsuffix .h5ad,$(addprefix $(NADIG)/,$(NADIG_SCREENS))))
 pseudobulk: ## Build the pseudobulk response table into $(PSEUDOBULK)
 	uv run scripts/build_pseudobulk.py \
