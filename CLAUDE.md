@@ -14,6 +14,7 @@ Read the README for what the code does; this file is how changes land.
 - A new architecture subclasses `DeltaModel` (`forward(batch)` only) and is registered in `vcc26.predictor.model_class`;
   a graph model gets its context through `Predictor.enter`. Every planted-signal check in `tests/` must pass before GPU time.
 - Validation must mirror the round: targets unseen in every training context (`vcc26.evaluate.folds`), and a held-out context for the honest holdout (`--exclude`).
+- An input derived from the training table (a target's responses elsewhere, similarity edges) leaves the row's own context out — otherwise the label sits in the input. And anything that adapts to the *context* is judged on a held-out context with the scorer, never on target folds: a fold's contexts are all training contexts, and a gain there did not survive H1.
 - The PR that adds or changes a model carries **`make plot RUN_NAME=<run>`** → `docs/training/<run>.png` (train/val loss, each `val_*` metric with its best step) and the printed summary line. Say over how many seeds the validation number held.
 
 ## Reporting results (any architecture)

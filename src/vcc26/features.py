@@ -1,4 +1,5 @@
-"""Model inputs: what a target gene is (ESM-2) and how much of it the context expresses."""
+"""Model inputs: what a target gene is (ESM-2), how much of it the context expresses, and — for
+genes some training context knocked down — what its knockdown did (`response_features`)."""
 
 from pathlib import Path
 
@@ -48,3 +49,47 @@ def table_features(table, esm_names: list[str], esm: np.ndarray) -> tuple[np.nda
     embedding = np.where(known[:, None], esm[np.maximum(rows, 0)], 0.0)
     expression = target_expression(table.control[table.context], table.genes, list(table.target))
     return np.hstack([embedding, expression[:, None]]).astype(np.float32), known
+
+
+def response_signatures(table, keep: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """([genes on the axis with a row], [those, genes]) mean fold change of the rows selected by
+    `keep` that target each gene, over the genes each row's context measures, own gene zeroed —
+    the knockdown is the cause, not part of the response."""
+    index = {g: i for i, g in enumerate(table.genes)}
+    rows = np.flatnonzero(keep & np.isin(table.target, table.genes))
+    if len(rows) == 0:
+        return np.zeros(0, dtype=int), np.zeros((0, len(table.genes)), dtype=np.float32)
+    lfc, mask = table.lfc()[rows], table.mask()[rows]
+    targets = np.array([index[t] for t in table.target[rows]])
+    order = np.argsort(targets, kind="stable")
+    uniq, starts = np.unique(targets[order], return_index=True)
+    total = np.add.reduceat(lfc[order] * mask[order], starts, axis=0)
+    count = np.add.reduceat(mask[order].astype(float), starts, axis=0)
+    signature = np.where(count > 0, total / np.maximum(count, 1), 0.0).astype(np.float32)
+    signature[np.arange(len(uniq)), uniq] = 0.0
+    return uniq, signature
+
+
+def response_basis(signature: np.ndarray, k: int = 64, seed: int = 0) -> np.ndarray:
+    """[genes, k] PCA basis of a signature matrix (unsupervised; fit on all rows)."""
+    x = torch.as_tensor(signature) - torch.as_tensor(signature).mean(0)
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        _, _, v = torch.pca_lowrank(x, q=min(k, *x.shape), center=False, niter=4)
+    scale = (x @ v).std().clamp_min(1e-8)
+    return (v / scale).numpy().astype(np.float32)
+
+
+def response_features(table, keep: np.ndarray, basis: np.ndarray) -> np.ndarray:
+    """[genes, k + 1] per-gene knockdown signature from the rows selected by `keep` projected
+    on `basis`, the last column flagging the genes that have one (the others are zero).
+
+    A batch's rows must never see their own label here: pass the rows of the *other* contexts
+    as `keep` (see `PseudobulkDataModule`), which is also all a new context can have.
+    """
+    uniq, signature = response_signatures(table, keep)
+    out = np.zeros((len(table.genes), basis.shape[1] + 1), dtype=np.float32)
+    if len(uniq):
+        out[uniq, :-1] = (signature - signature.mean(0)) @ basis
+        out[uniq, -1] = 1.0
+    return out

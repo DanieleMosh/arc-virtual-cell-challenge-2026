@@ -26,7 +26,7 @@ from vcc26.evaluate import (
     predict_signature,
     residual_pearson,
 )
-from vcc26.features import table_features
+from vcc26.features import response_signatures, table_features
 from vcc26.gnn import DeltaRGAT
 from vcc26.graph import Graph, concat, edges, knn_edges, string_edges
 from vcc26.holdout import HoldoutSpec, build
@@ -384,6 +384,46 @@ def check_datamodule_serves_unseen_target_folds(bundle: Bundle, tmp: Path) -> No
     assert len(held.val) == 0 and len(held.train) == len(table) // 2 - 1, "exclude / drop_targets"
 
 
+def check_response_features_never_see_the_row(bundle: Bundle, tmp: Path) -> None:
+    """A gene's knockdown signature at a context's node comes from the *other* contexts'
+    training rows: a validation target has none anywhere, a row's own context contributes
+    nothing to its target's feature, the own gene is zeroed, and the per-context knockdown
+    edges only link genes with a signature there."""
+    table_path, esm_path = planted_files(tmp)
+    table = PseudobulkTable.load(table_path)
+    on_axis = np.isin(table.genes, table.target)
+    dm = PseudobulkDataModule(table_path, esm_path, fold=1, response_k=8)
+    dm.setup()
+    r = dm.node_response
+    assert r.shape == (len(table.contexts) + 1, len(table.genes), 9), r.shape
+    fit = folds(dm.table) != 1
+    trained = np.isin(table.genes, dm.table.target[fit])
+    held = on_axis & ~trained
+    assert held.any() and not r[:, held].any(), "validation targets carry a signature"
+    assert (r[:, trained, -1] == 1).all() and (np.abs(r[:, trained, :-1]).sum(2) > 0).all()
+    assert (r[:, ~on_axis] == 0).all(), "genes no row targets"
+    # Every target sits in both contexts, so ctxA's table is built from ctxB's rows alone and
+    # differs from ctxB's (built from ctxA's) and from the all-rows table.
+    assert not np.allclose(r[0], r[1]) and not np.allclose(r[0], r[2]), "leave-context-out"
+    uniq, from_b = response_signatures(dm.table, fit & (dm.table.context == 1))
+    lfc = dm.table.lfc()
+    for i, g in enumerate(uniq):  # the signature is ctxB's row for that gene, own gene zeroed
+        row = np.flatnonzero((dm.table.context == 1) & (dm.table.target == table.genes[g]))[0]
+        expect = lfc[row].copy()
+        expect[g] = 0.0
+        assert np.allclose(from_b[i], expect, atol=1e-5), f"signature of {table.genes[g]}"
+
+    kd = [knn_edges(table.genes, x[:, :-1] * x[:, -1:], 3, "knockdown") for x in r]
+    for g in kd:
+        assert len(g) > 0 and trained[g.src].all() and trained[g.dst].all(), "edges off signature"
+    model = DeltaRGAT(dm.n_features, len(table.genes), None, dm.node_esm, dm.control_expr, r, kd,
+                      node_features=("esm", "expr", "response"), hidden=16, layers=1, heads=2,
+                      n_edges=0, n_relations=0)  # fmt: skip
+    expr = torch.zeros(len(table.genes))
+    h_new, h_a, h_b = model.encode(expr), model.encode(expr, 0), model.encode(expr, 1)
+    assert h_new.shape == (len(table.genes), 16) and not torch.allclose(h_a, h_b), "per context"
+
+
 def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
     """A short fit on the planted table generalises to unseen targets and reloads intact."""
     a, b = torch.tensor([[1.0, 2.0, 3.0, 9.0]]), torch.tensor([[2.0, 4.0, 6.0, -5.0]])
@@ -676,8 +716,14 @@ def check_rgat_predictor_enters_each_context(bundle: Bundle, tmp: Path) -> None:
         table_path, esm_path, fold=None, batch_size=32, context_batches=True
     )
     data.setup()
+    # With the response features and the knockdown edges, as a trial trains it: the checkpoint
+    # must reload into a model built from its hyperparameters alone.
+    kd = [
+        knn_edges(bundle.genes, r[:, :-1] * r[:, -1:], 2, "knockdown") for r in data.node_response
+    ]
     model = DeltaRGAT(data.n_features, len(bundle.genes), graph, data.node_esm, data.control_expr,
-                      node_features=("esm", "expr"), hidden=16, layers=1, heads=2)  # fmt: skip
+                      data.node_response, kd, node_features=("esm", "expr", "response"),
+                      hidden=16, layers=1, heads=2)  # fmt: skip
     settings = {
         "model": "rgat",
         "gene_vectors": True,
@@ -693,7 +739,7 @@ def check_rgat_predictor_enters_each_context(bundle: Bundle, tmp: Path) -> None:
     assert len(stream) == len(PERTS) * len(CONTEXTS) and stream[0][1].shape[1] == len(GENES)
 
     ckpt = torch.load(run / "checkpoints" / "final.ckpt", weights_only=False)
-    buffers = ("edge_", "node_esm", "control_expr")
+    buffers = ("edge_", "node_esm", "control_expr", "node_response", "kd_")
     zero = {
         k: torch.zeros_like(v) if v.dtype.is_floating_point and not k.startswith(buffers) else v
         for k, v in ckpt["state_dict"].items()
@@ -706,6 +752,21 @@ def check_rgat_predictor_enters_each_context(bundle: Bundle, tmp: Path) -> None:
     silent.enter("A", controls)
     diff = abs(silent(controls, 1) - controls).tocoo()
     assert set(diff.col[diff.data != 0].tolist()) == {1}, "a silent graph model moved other genes"
+
+    # A run from before the response features: no such buffers or hyperparameters in its file.
+    plain = DeltaRGAT(data.n_features, len(bundle.genes), graph, data.node_esm, data.control_expr,
+                      hidden=16, layers=1, heads=2)  # fmt: skip
+    fit(plain, data, tmp / "runs", "rgat-old", max_steps=5, settings={"model": "rgat"})
+    old = tmp / "runs" / "rgat-old" / "checkpoints" / "final.ckpt"
+    ckpt = torch.load(old, weights_only=False)
+    for name in ("node_response", "kd_index", "kd_attr", "kd_ctx"):
+        del ckpt["state_dict"][name]
+    for name in ("n_response", "n_knockdown"):
+        del ckpt["hyper_parameters"][name]
+    torch.save(ckpt, old)
+    reloaded = predictor(tmp / "runs" / "rgat-old", bundle.genes, seed=SEED)
+    reloaded.enter("A", controls)
+    assert reloaded.nodes.shape == (len(GENES), 16), "an older run no longer loads"
 
 
 def check_transfer_moves_cells_by_the_signature(bundle: Bundle, tmp: Path) -> None:
@@ -815,6 +876,7 @@ CHECKS = (
     check_replogle_bulk_lands_on_the_model_axis,
     check_residual_pearson_ranks_predictors,
     check_datamodule_serves_unseen_target_folds,
+    check_response_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
     check_review_recovers_the_scale_and_pairs_targets,

@@ -9,7 +9,13 @@ from torch.utils.data import DataLoader, Dataset
 
 from vcc26.bundle import Bundle
 from vcc26.evaluate import context_generic, folds, generic
-from vcc26.features import esm_features, table_features
+from vcc26.features import (
+    esm_features,
+    response_basis,
+    response_features,
+    response_signatures,
+    table_features,
+)
 from vcc26.pseudobulk import PseudobulkTable
 from vcc26.sampling import SampledSets
 
@@ -76,8 +82,10 @@ class PseudobulkDataModule(L.LightningDataModule):
     minus the context's true mean response: `y + offset` is what the leaderboard pays for).
 
     Validation rows are one fold of target symbols (`vcc26.evaluate.folds`), unseen in every
-    training context; `fold=None` trains on everything. `exclude` keeps contexts out and
-    `drop_targets` a panel of targets, for an honest holdout.
+    training context; `node_response` [contexts + 1, genes, k + 1] holds each gene's knockdown
+    signature from the training rows of the *other* contexts (last: of all of them, for a new
+    context), so no row's label reaches its own target's node; `fold=None` trains on everything.
+    `exclude` keeps contexts out and `drop_targets` a panel of targets, for an honest holdout.
     """
 
     def __init__(
@@ -90,11 +98,12 @@ class PseudobulkDataModule(L.LightningDataModule):
         drop_targets: tuple[str, ...] = (),
         batch_size: int = 256,
         context_batches: bool = False,
+        response_k: int = 64,
     ):
         super().__init__()
         self.table_path, self.esm_path = Path(table), Path(esm)
         self.fold, self.n_folds, self.batch_size = fold, n_folds, batch_size
-        self.context_batches = context_batches
+        self.context_batches, self.response_k = context_batches, response_k
         self.exclude, self.drop_targets = set(exclude), set(drop_targets)
         self.train: Rows | None = None
 
@@ -118,6 +127,15 @@ class PseudobulkDataModule(L.LightningDataModule):
         self.node_esm[rows >= 0, :-1] = self.esm[rows[rows >= 0]]
         self.node_esm[:, -1] = rows >= 0
         self.control_expr = np.log1p(table.control).astype(np.float32)
+        # ... and what knocking the gene down did *in the other contexts*: one feature table
+        # per context from the rows outside it (a row's own label never reaches its target's
+        # node), plus one from every row for a context the table does not have.
+        basis = response_basis(response_signatures(table, fit)[1], self.response_k)
+        self.node_response = np.stack(
+            [response_features(table, fit & (table.context != c), basis)
+             for c in range(len(table.contexts))]
+            + [response_features(table, fit, basis)]
+        )  # fmt: skip
 
         index = {g: i for i, g in enumerate(table.genes)}
         pert_idx = np.array([index.get(t, -1) for t in table.target])
