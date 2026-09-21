@@ -39,6 +39,7 @@ def main() -> None:
         help="mlp: measured responses minus their source's mean response",
     )
     parser.add_argument("--shared", default=None, help="mlp: context whose mean response is added")
+    parser.add_argument("--shared-scale", type=float, default=1.0, help="mlp: factor on it")
     args = parser.parse_args()
     output = args.output or Path("predictions") / f"{args.baseline}.h5ad"
 
@@ -69,6 +70,7 @@ def main() -> None:
             seed=args.seed,
             residual=args.residual,
             shared=args.shared,
+            shared_scale=args.shared_scale,
         )
     else:
         perturb = BASELINES[args.baseline]

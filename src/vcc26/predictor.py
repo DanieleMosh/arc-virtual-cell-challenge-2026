@@ -56,11 +56,13 @@ class Predictor:
         device: str | None = None,
         residual: bool = False,
         shared: str | None = None,
+        shared_scale: float = 1.0,
     ):
         """`shared` names a context of `measured` whose mean response is added unscaled to every
         target, the scale then applying to the target-specific part alone: the contexts of a
         round share a platform with one training context, and what all their perturbations have
-        in common is not a thing to multiply. Needs `residual` (the sources' own means go out)."""
+        in common is not a thing to multiply (`shared_scale` is its own, separate factor). Needs
+        `residual` (the sources' own means go out)."""
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         if checkpoint is None:  # the validated one if the run had a validation fold
@@ -83,7 +85,8 @@ class Predictor:
         if shared is not None:
             if measured is None or not residual:
                 raise ValueError("`shared` needs a measured table and residual=True")
-            self.shared = context_generic(measured)[measured.contexts.index(shared)]
+            mean_response = context_generic(measured)[measured.contexts.index(shared)]
+            self.shared = shared_scale * mean_response
         self.known = self.responses.targets if self.responses is not None else set()
 
         self.genes, self.scale = genes, scale
