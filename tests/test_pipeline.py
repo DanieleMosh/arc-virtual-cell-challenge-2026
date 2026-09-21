@@ -197,6 +197,21 @@ def check_holdout_splits_a_context(bundle: Bundle, tmp: Path) -> None:
     assert scored.obs["target_gene"].value_counts()["non-targeting"] == 20, "control label"
     assert list(scored.var_names) == GENES, "gene axis kept"
 
+    # A published raw screen: `gene` column, Ensembl var with symbols (one repeated), a panel.
+    raw = ad.AnnData(
+        X=sp.csr_matrix(counts),
+        obs=pd.DataFrame({"gene": labels}, index=[f"c{i}" for i in range(len(labels))]),
+        var=pd.DataFrame(
+            {"gene_name": ["AAA", "BBB", "BBB", "DDD", "EEE", "FFF"]},
+            index=[f"ENSG{i}" for i in range(6)],
+        ),
+    )
+    raw.write_h5ad(tmp / "screen.h5ad")
+    summary = build(tmp / "screen.h5ad", tmp / "holdout-screen", "screen", spec, "gene", {"DDD"})
+    assert summary == {"targets": 1, "reference_cells": 8, "controls": 20, "genes": 5}, summary
+    panel = Bundle.load(tmp / "holdout-screen")
+    assert panel.genes == ["AAA", "BBB", "DDD", "EEE", "FFF"] and panel.perts == {"DDD": 8}
+
 
 def check_model_space_round_trip(bundle: Bundle, tmp: Path) -> None:
     """Counts -> model space -> counts is the identity in both spaces, and predict.toml holds."""

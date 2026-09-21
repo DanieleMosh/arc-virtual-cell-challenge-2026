@@ -41,12 +41,24 @@ def to_counts(x: sp.spmatrix | np.ndarray) -> sp.csr_matrix:
     return x
 
 
-def choose(adata: ad.AnnData, spec: HoldoutSpec) -> tuple[dict[str, np.ndarray], np.ndarray]:
-    """Rows to keep: {target: perturbed rows} for the sampled targets, and the control rows."""
+def choose(
+    adata: ad.AnnData,
+    spec: HoldoutSpec,
+    pert_col: str = PERT_COL,
+    among: set[str] | None = None,
+) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """Rows to keep: {target: perturbed rows} for the sampled targets, and the control rows.
+
+    `among` restricts the targets that may be sampled (a panel chosen for a purpose, e.g. the
+    weak responders of a screen); `pert_col` is the obs column naming each cell's target."""
     rng = np.random.default_rng(spec.seed)
-    labels = adata.obs[PERT_COL].astype(str).to_numpy()
+    labels = adata.obs[pert_col].astype(str).to_numpy()
     counts = pd.Series(labels).value_counts()
-    eligible = sorted(g for g, n in counts.items() if g != CONTROL and n >= spec.min_cells)
+    eligible = sorted(
+        g
+        for g, n in counts.items()
+        if g != CONTROL and n >= spec.min_cells and (among is None or g in among)
+    )
     if not eligible:
         raise ValueError(f"no target has >= {spec.min_cells} cells")
     targets = sorted(rng.choice(eligible, min(spec.n_targets, len(eligible)), replace=False))
@@ -62,19 +74,33 @@ def choose(adata: ad.AnnData, spec: HoldoutSpec) -> tuple[dict[str, np.ndarray],
     return perturbed, control_rows
 
 
-def build(source: Path, out: Path, name: str, spec: HoldoutSpec | None = None) -> dict:
-    """Write the bundle and the reference; returns a small summary."""
+def build(
+    source: Path,
+    out: Path,
+    name: str,
+    spec: HoldoutSpec | None = None,
+    pert_col: str = PERT_COL,
+    among: set[str] | None = None,
+) -> dict:
+    """Write the bundle and the reference; returns a small summary.
+
+    A published raw screen works too (`pert_col="gene"`): its var is Ensembl ids with a
+    `gene_name` column, and the bundle's gene axis is then those symbols, a repeated symbol
+    keeping its first column."""
     spec = spec or HoldoutSpec()
     adata = ad.read_h5ad(source, backed="r")
-    perturbed, control_rows = choose(adata, spec)
-    genes = [str(g) for g in adata.var_names]
+    perturbed, control_rows = choose(adata, spec, pert_col, among)
+    symbols = adata.var["gene_name"] if "gene_name" in adata.var else adata.var_names
+    symbols = np.array([str(g) for g in symbols])
+    first = np.sort(np.unique(symbols, return_index=True)[1])
+    genes = symbols[first].tolist()
 
     rows = np.sort(np.concatenate([control_rows, *perturbed.values()]))
     cells = adata[rows].to_memory()
     cells = ad.AnnData(
-        X=to_counts(cells.X),
+        X=to_counts(cells.X)[:, first],
         obs=pd.DataFrame(
-            {PERT_COL: cells.obs[PERT_COL].astype(str).to_numpy()}, index=cells.obs_names
+            {PERT_COL: cells.obs[pert_col].astype(str).to_numpy()}, index=cells.obs_names
         ),
         var=pd.DataFrame(index=pd.Index(genes, name="gene")),
     )
