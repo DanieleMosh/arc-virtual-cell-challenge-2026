@@ -6,8 +6,9 @@ generic response is added; the result is applied to the cells as rate factors th
 count model, library preserved; last, the target's own gene is thinned to the CRISPRi
 residual (the models do not learn it — the loss masks it out). Where `measured` holds the
 target (another context perturbed it), that measured response is used instead of the model's
-(`residual`: without its source context's mean response). Genes off the model's axis, and
-targets the run cannot featurise, keep the generic response.
+(`residual`: without its source context's mean response; `blend`: plus that fraction of the
+model's own residual prediction). Genes off the model's axis, and targets the run cannot
+featurise, keep the generic response.
 
 `run.toml` names the model (`mlp` by default, `rgat`). A graph model needs the context before
 its first block — `enter(context, controls)` encodes the gene graph once per context — and
@@ -55,7 +56,10 @@ class Predictor:
         seed: int = 0,
         device: str | None = None,
         residual: bool = False,
+        blend: float = 0.0,
     ):
+        """`blend`: a measured response gets `blend` x the model's own residual prediction added
+        — two estimates of the same response, one from another context, one from the graph."""
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         if checkpoint is None:  # the validated one if the run had a validation fold
@@ -76,7 +80,7 @@ class Predictor:
         self.responses = Measured(measured, residual) if measured is not None else None
         self.known = self.responses.targets if self.responses is not None else set()
 
-        self.genes, self.scale = genes, scale
+        self.genes, self.scale, self.blend = genes, scale, blend
         self.cols = gene_columns(self.model_genes, genes)
         self.present = self.cols >= 0
         self.model_index = {g: i for i, g in enumerate(self.model_genes)}
@@ -96,10 +100,11 @@ class Predictor:
 
     def response(self, target: str | None, expression: float) -> np.ndarray:
         """Natural-log fold change per model gene."""
-        if target in self.known:
-            return self.responses.get(target)
+        measured = self.responses.get(target) if target in self.known else None
+        if measured is not None and not self.blend:
+            return measured
         if target not in self.esm:
-            return self.generic
+            return self.generic if measured is None else measured
         batch = {
             "pert_feat": torch.from_numpy(self.esm[target][None, :]).to(self.device),
             "target_expr": torch.tensor([[expression]], dtype=torch.float32, device=self.device),
@@ -111,7 +116,8 @@ class Predictor:
                 out = self.model.score(self.nodes, self.expr, batch)
             else:
                 out = self.model(batch)
-        return self.generic + out[0].cpu().numpy()
+        out = out[0].cpu().numpy()
+        return self.generic + out if measured is None else measured + self.blend * out
 
     def __call__(self, x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
         target = self.genes[gene_idx] if gene_idx is not None else None

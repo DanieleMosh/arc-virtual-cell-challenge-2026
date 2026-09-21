@@ -436,8 +436,15 @@ def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -
     assert abs(out - again).nnz == 0, "same seed, different cells"
     knocked = y[:, 1].sum() / controls[:, 1].sum()
     assert 0.05 < knocked < 0.4, f"target gene at {knocked:.2f} of control, expected ~0.2"
-    measured = predictor(run, bundle.genes, measured=PseudobulkTable.load(table_path), seed=SEED)
+    table = PseudobulkTable.load(table_path)
+    measured = predictor(run, bundle.genes, measured=table, seed=SEED)
     assert measured(controls, 1).shape == controls.shape, "measured responses"
+    # `blend` adds that fraction of the model's residual prediction to a measured response.
+    target = bundle.genes[1]
+    alone = predictor(run, bundle.genes, seed=SEED).response(target, 1.0)
+    plain = measured.response(target, 1.0)
+    mixed = predictor(run, bundle.genes, measured=table, blend=0.5, seed=SEED).response(target, 1.0)
+    assert np.allclose(mixed, plain + 0.5 * (alone - measured.generic), atol=1e-5), "blend"
 
     # A model that predicts nothing, over a zero generic: only the target's own gene moves.
     assert not (run / "checkpoints" / "best.ckpt").exists(), "best.ckpt without validation"
