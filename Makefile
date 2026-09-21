@@ -20,10 +20,13 @@ CKPT ?= final.ckpt
 MEASURED ?=
 # mlp: RESIDUAL=1 transfers measured responses without their source's mean response
 RESIDUAL ?=
+# mlp: SHARED=<context> (with RESIDUAL=1) adds that context's mean response, unscaled, to every target
+SHARED ?=
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
            $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
-           $(if $(strip $(RESIDUAL)),--residual)
+           $(if $(strip $(RESIDUAL)),--residual) \
+           $(if $(strip $(SHARED)),--shared $(strip $(SHARED)))
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it
