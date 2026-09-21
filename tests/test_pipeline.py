@@ -32,6 +32,7 @@ from vcc26.features import response_signatures, table_features
 from vcc26.gnn import DeltaRGAT
 from vcc26.graph import Graph, concat, edges, knn_edges, string_edges
 from vcc26.holdout import HoldoutSpec, build
+from vcc26.linemap import mapped_context
 from vcc26.model import DeltaMLP, masked_pearson
 from vcc26.predict import blocks, write_prediction
 from vcc26.predictor import predictor
@@ -602,6 +603,48 @@ def check_orion_shards_sum_into_a_bulk_file(bundle: Bundle, tmp: Path) -> None:
     assert sums[1, :2].tolist() == [5.0, 2.0] and sums[:, 2:].sum() == 0, sums
 
 
+def check_line_map_learns_a_lines_response(bundle: Bundle, tmp: Path) -> None:
+    """A line whose response is a rescaled, program-remixed version of what three source lines
+    measure: the map fit on the line's screen beats the plain source mean on unseen targets, and
+    comes back as a context whose fold changes are the mapped responses."""
+    rng = np.random.default_rng(4)
+    n_genes, n_targets, n_held = 40, 140, 30
+    genes = [f"G{i}" for i in range(n_genes)]
+    targets = genes[:10] + [f"T{i}" for i in range(10, n_targets)]
+    programs = rng.normal(size=(5, n_genes))
+    scores = rng.normal(size=(n_targets, 5))
+    shared = scores @ programs * 0.1 + rng.normal(0, 0.05, (n_targets, n_genes))
+    remix = rng.normal(size=(5, 5)) * 0.6  # the line reads the programs its own way
+    line = 0.5 * shared + (scores @ remix) @ programs * 0.1
+
+    def context(name, lfc, who):
+        control = rng.uniform(50, 500, n_genes)
+        mean = (control + 1) * np.exp(lfc + rng.normal(0, 0.1, n_genes)) - 1  # + its own generic
+        cells = np.full(len(who), 100)
+        return Pseudobulk(name, genes, who, mean, cells, control, np.ones(n_genes, bool))
+
+    sources = ["S1", "S2", "S3"]
+    table = PseudobulkTable.concat(
+        [context(s, shared + rng.normal(0, 0.08, shared.shape), targets) for s in sources]
+    )
+    seen = targets[:-n_held]
+    screen = PseudobulkTable.concat([context("line", line[:-n_held], seen)])
+    held = targets[-n_held:]
+    mapped, model = mapped_context(table, screen, sources, held + ["ABSENT"], "line_mapped", k=10)
+    assert mapped.targets == held and mapped.context == "line_mapped", "targets a source lacks"
+    assert 0.3 < model.weight < 0.8, f"weight on the measured mean {model.weight:.2f}"
+
+    truth = line[-n_held:] - line[:-n_held].mean(0)
+    got = PseudobulkTable.concat([mapped]).lfc() - model.line_mean
+    plain = np.mean([table.lfc()[table.context == k][-n_held:] for k in range(3)], axis=0)
+    plain = plain - plain.mean(0)
+
+    def score(p: np.ndarray) -> float:
+        return float(np.mean([np.corrcoef(a, b)[0, 1] for a, b in zip(p, truth, strict=True)]))
+
+    assert score(got) > score(plain) + 0.1 and score(got) > 0.8, (score(got), score(plain))
+
+
 def check_review_recovers_the_scale_and_pairs_targets(bundle: Bundle, tmp: Path) -> None:
     """Scored files -> leaderboard-scale intervals and paired gains, from the files alone."""
     rng = np.random.default_rng(21)
@@ -950,6 +993,7 @@ CHECKS = (
     check_model_space_round_trip,
     check_pseudobulk_table_holds_fold_changes,
     check_replogle_bulk_lands_on_the_model_axis,
+    check_line_map_learns_a_lines_response,
     check_singlecell_screen_lands_on_the_model_axis,
     check_orion_shards_sum_into_a_bulk_file,
     check_residual_pearson_ranks_predictors,
