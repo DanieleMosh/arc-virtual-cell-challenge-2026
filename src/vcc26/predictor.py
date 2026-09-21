@@ -23,7 +23,7 @@ import torch
 
 from vcc26.baselines import KNOCKDOWN_RESIDUAL
 from vcc26.counts import rates, resample
-from vcc26.evaluate import Measured
+from vcc26.evaluate import Measured, context_generic
 from vcc26.model import DeltaMLP
 from vcc26.pseudobulk import TARGET_SUM, PseudobulkTable
 from vcc26.state import gene_columns
@@ -55,7 +55,12 @@ class Predictor:
         seed: int = 0,
         device: str | None = None,
         residual: bool = False,
+        shared: str | None = None,
     ):
+        """`shared` names a context of `measured` whose mean response is added unscaled to every
+        target, the scale then applying to the target-specific part alone: the contexts of a
+        round share a platform with one training context, and what all their perturbations have
+        in common is not a thing to multiply. Needs `residual` (the sources' own means go out)."""
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         if checkpoint is None:  # the validated one if the run had a validation fold
@@ -74,6 +79,11 @@ class Predictor:
         if measured is not None and measured.genes != self.model_genes:
             raise ValueError("the measured table is not on the run's gene axis")
         self.responses = Measured(measured, residual) if measured is not None else None
+        self.shared = None
+        if shared is not None:
+            if measured is None or not residual:
+                raise ValueError("`shared` needs a measured table and residual=True")
+            self.shared = context_generic(measured)[measured.contexts.index(shared)]
         self.known = self.responses.targets if self.responses is not None else set()
 
         self.genes, self.scale = genes, scale
@@ -113,16 +123,26 @@ class Predictor:
                 out = self.model(batch)
         return self.generic + out[0].cpu().numpy()
 
+    def effect(self, target: str | None, expression: float) -> np.ndarray:
+        """The fold change applied to the cells, per model gene: the response times the scale,
+        or with `shared` the shared mean response plus the scaled target-specific part."""
+        response = self.scale * self.response(target, expression)
+        if self.shared is None:
+            return response
+        if target not in self.known:  # a model's output sits on the run's generic: take it off
+            response = response - self.scale * self.generic
+        return response + self.shared
+
     def __call__(self, x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
         target = self.genes[gene_idx] if gene_idx is not None else None
         total = max(float(x.sum()), 1.0)
         on_target = float(x[:, gene_idx].sum()) if gene_idx is not None else 0.0
         lfc = np.zeros(len(self.genes))
-        response = self.response(target, np.log1p(TARGET_SUM * on_target / total))
-        lfc[self.cols[self.present]] = response[self.present]
+        effect = self.effect(target, np.log1p(TARGET_SUM * on_target / total))
+        lfc[self.cols[self.present]] = effect[self.present]
         if gene_idx is not None:
             lfc[gene_idx] = 0.0
-        out = resample(x, rates(lfc, self.scale), self.rng)
+        out = resample(x, rates(lfc), self.rng)
         if gene_idx is None:
             return out
         knockdown = np.ones(len(self.genes))

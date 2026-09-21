@@ -21,6 +21,7 @@ from vcc26.bundle import Bundle
 from vcc26.counts import resample
 from vcc26.data import PseudobulkDataModule
 from vcc26.evaluate import (
+    context_generic,
     fold_of,
     folds,
     predict_generic,
@@ -479,8 +480,19 @@ def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -
     assert abs(out - again).nnz == 0, "same seed, different cells"
     knocked = y[:, 1].sum() / controls[:, 1].sum()
     assert 0.05 < knocked < 0.4, f"target gene at {knocked:.2f} of control, expected ~0.2"
-    measured = predictor(run, bundle.genes, measured=PseudobulkTable.load(table_path), seed=SEED)
+    table = PseudobulkTable.load(table_path)
+    measured = predictor(run, bundle.genes, measured=table, seed=SEED)
     assert measured(controls, 1).shape == controls.shape, "measured responses"
+    # `shared`: one context's mean response as is, the scale on the target-specific part only.
+    target = bundle.genes[1]
+    shared = predictor(run, bundle.genes, 2.0, table, residual=True, shared="ctxA", seed=SEED)
+    generics = context_generic(table)
+    rows = table.target == target
+    specific = (table.lfc()[rows] - generics[table.context[rows]]).mean(0)
+    assert np.allclose(shared.effect(target, 1.0), generics[0] + 2.0 * specific, atol=1e-5), (
+        "shared"
+    )
+    assert np.allclose(measured.effect(target, 1.0), table.lfc()[rows].mean(0), atol=1e-5)
 
     # A model that predicts nothing, over a zero generic: only the target's own gene moves.
     assert not (run / "checkpoints" / "best.ckpt").exists(), "best.ckpt without validation"

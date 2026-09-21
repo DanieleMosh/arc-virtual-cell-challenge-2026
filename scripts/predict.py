@@ -2,12 +2,13 @@
 
 Usage: uv run scripts/predict.py <control|knockdown|transfer|mlp> [--data DIR] [-o OUT.h5ad]
            [--signatures NPZ] [--run DIR] [--checkpoint FILE] [--measured TABLE.npz]
-           [--scale S] [--residual]
+           [--scale S] [--residual] [--shared CONTEXT]
 
 `transfer` needs signatures built by scripts/build_signatures.py. `mlp` needs a run
 directory trained by scripts/train_mlp.py; with `--measured` (a pseudobulk table), targets
 some training context perturbed take that measured response instead of the model's.
 `--scale` multiplies the predicted log fold changes (1 = as measured / as predicted).
+`--shared CONTEXT` (with `--residual`) adds that context's mean response unscaled to every target.
 """
 
 import argparse
@@ -37,6 +38,7 @@ def main() -> None:
         action="store_true",
         help="mlp: measured responses minus their source's mean response",
     )
+    parser.add_argument("--shared", default=None, help="mlp: context whose mean response is added")
     args = parser.parse_args()
     output = args.output or Path("predictions") / f"{args.baseline}.h5ad"
 
@@ -66,6 +68,7 @@ def main() -> None:
             args.checkpoint,
             seed=args.seed,
             residual=args.residual,
+            shared=args.shared,
         )
     else:
         perturb = BASELINES[args.baseline]
