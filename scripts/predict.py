@@ -2,13 +2,15 @@
 
 Usage: uv run scripts/predict.py <control|knockdown|transfer|mlp> [--data DIR] [-o OUT.h5ad]
            [--signatures NPZ] [--run DIR] [--checkpoint FILE] [--measured TABLE.npz]
-           [--scale S] [--residual] [--shared CONTEXT]
+           [--scale S] [--residual] [--shared CONTEXT] [--line-table CONTEXT=TABLE.npz ...]
 
 `transfer` needs signatures built by scripts/build_signatures.py. `mlp` needs a run
 directory trained by scripts/train_mlp.py; with `--measured` (a pseudobulk table), targets
 some training context perturbed take that measured response instead of the model's.
 `--scale` multiplies the predicted log fold changes (1 = as measured / as predicted).
 `--shared CONTEXT` (with `--residual`) adds that context's mean response unscaled to every target.
+`--line-table A=TABLE.npz` gives context A its own measured table — a line map's output
+(scripts/build_line_map.py) — used as residual + that table's mean response at `--shared-scale`.
 """
 
 import argparse
@@ -17,7 +19,7 @@ from pathlib import Path
 from vcc26.baselines import BASELINES, transfer
 from vcc26.bundle import Bundle
 from vcc26.predict import blocks, write_prediction
-from vcc26.predictor import predictor
+from vcc26.predictor import ByContext, predictor
 from vcc26.pseudobulk import PseudobulkTable
 from vcc26.signatures import Signatures
 
@@ -40,6 +42,13 @@ def main() -> None:
     )
     parser.add_argument("--shared", default=None, help="mlp: context whose mean response is added")
     parser.add_argument("--shared-scale", type=float, default=1.0, help="mlp: factor on it")
+    parser.add_argument(
+        "--line-table",
+        action="append",
+        default=[],
+        metavar="CONTEXT=TABLE",
+        help="mlp: a context's own measured table (a line map's output)",
+    )
     args = parser.parse_args()
     output = args.output or Path("predictions") / f"{args.baseline}.h5ad"
 
@@ -72,6 +81,25 @@ def main() -> None:
             shared=args.shared,
             shared_scale=args.shared_scale,
         )
+        special = {}
+        for item in args.line_table:
+            context, path = item.split("=", 1)
+            table = PseudobulkTable.load(path)
+            special[context] = predictor(
+                args.run,
+                bundle.genes,
+                args.scale,
+                table,
+                args.checkpoint,
+                seed=args.seed,
+                residual=True,
+                shared=table.contexts[0],
+                shared_scale=args.shared_scale,
+            )
+            mapped = sum(t in set(table.target) for t in bundle.perts)
+            print(f"context {context}: {mapped}/{len(bundle.perts)} targets from {path}")
+        if special:
+            perturb = ByContext(perturb, special)
     else:
         perturb = BASELINES[args.baseline]
     stream = blocks(bundle, perturb, seed=args.seed)

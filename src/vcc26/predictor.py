@@ -153,6 +153,25 @@ class Predictor:
         return resample(out, knockdown, self.rng, keep_library=False)
 
 
+class ByContext:
+    """One `Predictor` per context that has its own recipe, a default for the rest.
+
+    A context recognised as a known cell line takes that line's mapped responses
+    (`vcc26.linemap`) with the line's mean response unscaled; the others keep the plain recipe.
+    """
+
+    def __init__(self, default: Predictor, special: dict[str, Predictor]):
+        self.default, self.special = default, special
+        self.active = default
+
+    def enter(self, context: str, controls: sp.csr_matrix) -> None:
+        self.active = self.special.get(context, self.default)
+        self.active.enter(context, controls)
+
+    def __call__(self, x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
+        return self.active(x, gene_idx)
+
+
 def predictor(run_dir: Path | str, genes: list[str], *args, **kwargs) -> Predictor:
     """See `Predictor`; kept as the function the scripts and checks call."""
     return Predictor(run_dir, genes, *args, **kwargs)

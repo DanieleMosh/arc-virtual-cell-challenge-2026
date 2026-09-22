@@ -23,11 +23,14 @@ RESIDUAL ?=
 # mlp: SHARED=<context> (with RESIDUAL=1) adds that context's mean response, unscaled, to every target
 SHARED ?=
 SHARED_SCALE ?= 1
+# mlp: LINE_TABLES="A=models/linemap/jurkat.npz ..." gives a context its line map's table
+LINE_TABLES ?=
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
            $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
            $(if $(strip $(RESIDUAL)),--residual) \
-           $(if $(strip $(SHARED)),--shared $(strip $(SHARED)) --shared-scale $(SHARED_SCALE))
+           $(if $(strip $(SHARED)),--shared $(strip $(SHARED))) --shared-scale $(SHARED_SCALE) \
+           $(foreach t,$(LINE_TABLES),--line-table $(t))
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it

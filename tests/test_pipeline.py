@@ -36,7 +36,7 @@ from vcc26.holdout import HoldoutSpec, build
 from vcc26.linemap import mapped_context
 from vcc26.model import DeltaMLP, masked_pearson
 from vcc26.predict import blocks, write_prediction
-from vcc26.predictor import predictor
+from vcc26.predictor import ByContext, predictor
 from vcc26.pseudobulk import (
     Pseudobulk,
     PseudobulkTable,
@@ -509,6 +509,12 @@ def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -
         "shared"
     )
     assert np.allclose(measured.effect(target, 1.0), table.lfc()[rows].mean(0), atol=1e-5)
+    # A context with its own recipe (a recognised cell line) takes it; the others the default.
+    both = ByContext(measured, {"B": shared})
+    both.enter("A", controls)
+    assert both.active is measured, "context A has no recipe of its own"
+    both.enter("B", controls)
+    assert both.active is shared and both(controls, 1).shape == controls.shape, "context B's recipe"
 
     # A model that predicts nothing, over a zero generic: only the target's own gene moves.
     assert not (run / "checkpoints" / "best.ckpt").exists(), "best.ckpt without validation"
