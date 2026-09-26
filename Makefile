@@ -209,6 +209,9 @@ endif
 plot: ## Training curves + summary line of $(RUN_DIR)/$(RUN_NAME) -> docs/training/$(RUN_NAME).png
 	uv run --extra train scripts/plot_metrics.py $(RUN_DIR)/$(RUN_NAME)
 
+notebook: ## Open the introductory notebook (needs `make data` and `make replogle`)
+	uv run --extra notebook --extra state --extra train jupyter lab notebooks/
+
 test: ## Run the pipeline invariant checks (no data needed)
 	uv run tests/test_pipeline.py
 
