@@ -83,8 +83,8 @@ predict: ## Build $(PRED).h5ad with the chosen BASELINE (control | knockdown | t
 		--signatures $(SIGNATURES) --scale $(SCALE) $(MLP_ARGS)
 endif
 
-prep: ## Validate and package $(PRED).h5ad into $(PRED).vcc
-	vcc prep $(PRED).h5ad -g $(DATA)/gene_names.csv --perts $(DATA)/pert_counts.csv -o $(PRED).vcc -f
+prep: ## Validate and package $(PRED).h5ad into $(PRED).vcc, with the round's contexts and gene count
+	uv run scripts/prep.py $(PRED).h5ad --data $(DATA) -o $(PRED).vcc
 
 submit: ## Upload $(PRED).vcc to the leaderboard (2 per day)
 	vcc submit $(PRED).vcc -m $(BASELINE) --wait

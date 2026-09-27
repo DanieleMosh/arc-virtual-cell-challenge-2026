@@ -317,6 +317,28 @@ No `non-targeting` rows, gene symbols only (`ADNP`, never `ADNP-1`), every pertu
 in `pert_counts.csv` in every context. `vcc prep` checks all of this locally before any
 upload (`--dry-run` to only validate).
 
+## Final round
+
+The final bundle (Oct 22) brings new contexts (D/E/F), its own `gene_names.csv` and its own
+panel, and final predictions get no leaderboard feedback. Nothing below assumes validation's
+shape. It was rehearsed end to end on a synthetic stand-in: contexts D/E/F, a shuffled gene list
+with genes dropped and added, and a panel mixing measured, unmeasured and off-axis targets.
+
+```sh
+make data ROUND=final           # -> data/final/
+make verify ROUND=final         # against its own manifest.json; fails if it is the validation panel
+make predict ROUND=final BASELINE=mlp MODEL_DIR=<run> MEASURED=<table> SCALE=3  # the entry's run + table
+make prep ROUND=final BASELINE=mlp   # tells vcc prep the round's contexts and gene count
+make submit ROUND=final BASELINE=mlp
+```
+
+- `make predict` prints `N/300 bundle targets take a measured response`. The table does not
+  depend on the round, so nothing is rebuilt. A low N means the panel's symbols miss the sources'.
+- `vcc prep` defaults to validation's contexts and gene count (A,B,C; 18,533) and rejects D/E/F
+  outright. `make prep` passes the round's own (`Bundle.prep_args`).
+- The dataset id is `controls` in both rounds, so the manifest's `partition` is what tells a
+  final bundle from a stale validation download. `make verify` checks it for `data/final`.
+
 ## Repository conventions
 
 - Python 3.12, [uv](https://docs.astral.sh/uv/)-managed; minimal dependencies.
