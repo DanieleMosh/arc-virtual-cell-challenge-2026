@@ -20,6 +20,7 @@ from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL, transfer
 from vcc26.bundle import Bundle
 from vcc26.counts import resample
 from vcc26.data import PseudobulkDataModule
+from vcc26.deep import ARCHITECTURES, DeltaContext
 from vcc26.evaluate import (
     fold_of,
     folds,
@@ -28,7 +29,7 @@ from vcc26.evaluate import (
     predict_signature,
     residual_pearson,
 )
-from vcc26.features import response_signatures, table_features
+from vcc26.features import response_basis, response_signatures, table_features
 from vcc26.gnn import DeltaRGAT
 from vcc26.graph import Graph, concat, edges, knn_edges, string_edges
 from vcc26.holdout import HoldoutSpec, build
@@ -587,6 +588,67 @@ def check_orion_shards_sum_into_a_bulk_file(bundle: Bundle, tmp: Path) -> None:
     assert sums[1, :2].tolist() == [5.0, 2.0] and sums[:, 2:].sum() == 0, sums
 
 
+def planted_context_table(n_genes: int = 40, n_targets: int = 120, seed: int = 7):
+    """Two contexts that read the same perturbations differently.
+
+    A target's response is `sign(context) * effect(target)`: identical in magnitude, opposite in
+    direction between the two contexts. Nothing about the target says which context it is in, so
+    a model that cannot see the context can do no better than zero on the residual.
+    """
+    rng = np.random.default_rng(seed)
+    genes = [f"G{i}" for i in range(n_genes)]
+    targets = [f"T{i}" for i in range(n_targets)]
+    esm = rng.normal(size=(n_targets, 4)).astype(np.float32)
+    effect = esm @ rng.normal(0, 0.4, size=(4, n_genes))
+    parts = []
+    for c, ctx in enumerate(("ctxA", "ctxB")):
+        control = rng.uniform(50, 500, n_genes)
+        lfc = (1 if c == 0 else -1) * effect + rng.normal(0, 0.02, effect.shape)
+        mean = (control[None, :] + 1) * np.exp(lfc) - 1
+        parts.append(
+            Pseudobulk(
+                ctx, genes, targets, mean, np.full(n_targets, 100), control, np.ones(n_genes, bool)
+            )  # fmt: skip
+        )
+    return PseudobulkTable.concat(parts), targets, esm
+
+
+def check_context_conditioning_reads_the_context(bundle: Bundle, tmp: Path) -> None:
+    """A response whose sign depends on the context: the conditioned models learn it, the
+    context-blind MLP cannot. If the MLP also scored, the planting would be meaningless."""
+    table, names, esm = planted_context_table()
+    table.save(tmp / "ctx.npz")
+    torch.save(
+        {n: torch.from_numpy(v) for n, v in zip(names, esm, strict=True)}, tmp / "ctx_esm.pt"
+    )
+    data = PseudobulkDataModule(tmp / "ctx.npz", tmp / "ctx_esm.pt", fold=1, batch_size=64)
+    data.setup()
+    basis = response_basis(data.control_expr, 8)
+
+    scores = {}
+    for arch in ARCHITECTURES:
+        torch.manual_seed(SEED)
+        small = dict(hidden=64, rank=16, queries=8, blocks=1, dropout=0.0, lr=3e-3)
+        model = DeltaContext(
+            data.n_features, len(data.genes), arch, data.control_expr, basis, **small
+        )
+        trainer = fit(model, data, tmp / "runs", f"ctx-{arch}", max_steps=400)
+        scores[arch] = float(trainer.callback_metrics["val_pearson"])
+    torch.manual_seed(SEED)
+    blind = fit(
+        DeltaMLP(data.n_features, len(data.genes), hidden=64, rank=16, dropout=0.0),
+        data,
+        tmp / "runs",
+        "ctx-blind",
+        max_steps=400,  # fmt: skip
+    )
+    blind_score = float(blind.callback_metrics["val_pearson"])
+
+    assert blind_score < 0.3, f"the context-blind MLP scored {blind_score:.3f}; planting is weak"
+    for arch, got in scores.items():
+        assert got > 0.6, f"{arch} scored {got:.3f} on a response only the context explains"
+
+
 def check_review_recovers_the_scale_and_pairs_targets(bundle: Bundle, tmp: Path) -> None:
     """Scored files -> leaderboard-scale intervals and paired gains, from the files alone."""
     rng = np.random.default_rng(21)
@@ -941,6 +1003,7 @@ CHECKS = (
     check_datamodule_serves_unseen_target_folds,
     check_response_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
+    check_context_conditioning_reads_the_context,
     check_mlp_predictor_moves_only_what_it_predicts,
     check_review_recovers_the_scale_and_pairs_targets,
     check_graph_builds_typed_relations,
