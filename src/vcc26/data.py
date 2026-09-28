@@ -88,7 +88,8 @@ class PseudobulkDataModule(L.LightningDataModule):
     training context; `node_response` [contexts + 1, genes, k + 1] holds each gene's knockdown
     signature from the training rows of the *other* contexts (last: of all of them, for a new
     context), so no row's label reaches its own target's node; `fold=None` trains on everything.
-    `exclude` keeps contexts out and `drop_targets` a panel of targets, for an honest holdout.
+    `exclude` keeps contexts out and `drop_targets` a panel of targets, for an honest holdout;
+    `val_contexts` narrows validation to named contexts without narrowing training.
     """
 
     def __init__(
@@ -103,12 +104,14 @@ class PseudobulkDataModule(L.LightningDataModule):
         context_batches: bool = False,
         response_k: int = 64,
         pert_signature: bool = False,
+        val_contexts: tuple[str, ...] = (),
     ):
         super().__init__()
         self.table_path, self.esm_path = Path(table), Path(esm)
         self.fold, self.n_folds, self.batch_size = fold, n_folds, batch_size
         self.context_batches, self.response_k = context_batches, response_k
         self.pert_signature = pert_signature
+        self.val_contexts = set(val_contexts)
         self.exclude, self.drop_targets = set(exclude), set(drop_targets)
         self.train: Rows | None = None
 
@@ -179,7 +182,18 @@ class PseudobulkDataModule(L.LightningDataModule):
             for k, v in tensors.items()
         }
         self.train = Rows(**{k: v[fit] for k, v in tensors.items()})
-        self.val = Rows(**{k: v[~fit] for k, v in tensors.items()})
+        val = ~fit
+        if self.val_contexts:
+            # Validate where the round lives. Sources differ by orders of magnitude in how
+            # strongly their perturbations respond, so a fold spread over all of them measures
+            # mostly which sources it happened to draw; naming the contexts keeps the number
+            # comparable between runs and to the round. Training still sees every row.
+            missing = self.val_contexts - set(table.contexts)
+            if missing:
+                raise ValueError(f"unknown validation contexts {missing}")
+            keep = np.isin(table.context, [table.contexts.index(c) for c in self.val_contexts])
+            val = val & keep
+        self.val = Rows(**{k: v[val] for k, v in tensors.items()})
 
     def train_dataloader(self) -> DataLoader:
         if self.context_batches:

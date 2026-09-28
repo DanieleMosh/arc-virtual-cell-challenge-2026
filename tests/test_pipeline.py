@@ -427,6 +427,24 @@ def check_response_features_never_see_the_row(bundle: Bundle, tmp: Path) -> None
     assert h_new.shape == (len(table.genes), 16) and not torch.allclose(h_a, h_b), "per context"
 
 
+def check_validation_can_be_restricted_to_contexts(bundle: Bundle, tmp: Path) -> None:
+    """`val_contexts` narrows validation without narrowing training, and rejects a typo."""
+    table_path, esm_path = planted_files(tmp)
+    dm = PseudobulkDataModule(table_path, esm_path, fold=1, val_contexts=("ctxB",))
+    dm.setup()
+    wide = PseudobulkDataModule(table_path, esm_path, fold=1)
+    wide.setup()
+    assert len(dm.train) == len(wide.train), "training rows were dropped"
+    assert 0 < len(dm.val) < len(wide.val), (len(dm.val), len(wide.val))
+    assert (dm.val.tensors["ctx"] == dm.table.contexts.index("ctxB")).all(), "other contexts"
+    try:
+        PseudobulkDataModule(table_path, esm_path, val_contexts=("nope",)).setup()
+    except ValueError as e:
+        assert "nope" in str(e)
+    else:
+        raise AssertionError("an unknown validation context was accepted")
+
+
 def check_perturbation_features_never_see_the_row(bundle: Bundle, tmp: Path) -> None:
     """A target's own measured effect describes it — from the *other* contexts only, so a row's
     own label never reaches its feature, and a target no context perturbed gets zeros."""
@@ -974,6 +992,7 @@ CHECKS = (
     check_residual_pearson_ranks_predictors,
     check_datamodule_serves_unseen_target_folds,
     check_response_features_never_see_the_row,
+    check_validation_can_be_restricted_to_contexts,
     check_perturbation_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
