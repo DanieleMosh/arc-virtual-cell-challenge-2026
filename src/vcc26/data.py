@@ -112,6 +112,7 @@ class PseudobulkDataModule(L.LightningDataModule):
         self.context_batches, self.response_k = context_batches, response_k
         self.pert_signature = pert_signature
         self.val_contexts = set(val_contexts)
+        self.target_signature: dict[str, np.ndarray] = {}
         self.exclude, self.drop_targets = set(exclude), set(drop_targets)
         self.train: Rows | None = None
 
@@ -149,19 +150,31 @@ class PseudobulkDataModule(L.LightningDataModule):
         )  # fmt: skip
 
         # The target's own measured effect elsewhere, as a feature of the perturbation rather
-        # than of a gene node: built per context from the other contexts' training rows, so a
-        # row never sees its own label, and the model is told what the round's targets all have.
+        # than of a gene node. A row's sources are the *other contexts'* rows of the same target
+        # — never its own row, so no label leaks — which is exactly what prediction has: 294 of
+        # the round's 300 targets are measured in two or more contexts. Restricting sources to
+        # the training fold as well would be wrong here: a fold holds a target out of every
+        # context at once, so the feature would be zero for every validation row and the model
+        # would learn to ignore a feature that is present when it matters.
         pert_feat = features[:, :-1]
         if self.pert_signature:
             per_context = np.stack(
                 [
-                    perturbation_features(
-                        table, fit & (table.context != c), basis, list(table.target)
-                    )
+                    perturbation_features(table, table.context != c, basis, list(table.target))
                     for c in range(len(table.contexts))
                 ]
             )
             signature = per_context[table.context, np.arange(len(table))]
+            # What a new context gets: every context's rows, since none of them is its own.
+            self.target_signature = dict(
+                zip(
+                    table.target,
+                    perturbation_features(
+                        table, np.ones(len(table), bool), basis, list(table.target)
+                    ),
+                    strict=True,
+                )
+            )
             pert_feat = np.hstack([pert_feat, signature]).astype(np.float32)
             self.n_features = pert_feat.shape[1]
 
