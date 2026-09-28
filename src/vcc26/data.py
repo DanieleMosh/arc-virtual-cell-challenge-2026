@@ -11,6 +11,7 @@ from vcc26.bundle import Bundle
 from vcc26.evaluate import context_generic, folds, generic
 from vcc26.features import (
     esm_features,
+    perturbation_features,
     response_basis,
     response_features,
     response_signatures,
@@ -75,7 +76,9 @@ class Rows(Dataset):
 class PseudobulkDataModule(L.LightningDataModule):
     """(context, target) rows of the pseudobulk table: target features -> residual fold change.
 
-    A batch holds `pert_feat` (ESM-2 components), `target_expr` (the target's expression in
+    A batch holds `pert_feat` (ESM-2 components, and with `pert_signature` the target's own
+    measured effect in the other contexts, see `vcc26.features.perturbation_features`),
+    `target_expr` (the target's expression in
     the row's controls), `pert_idx` (the target's position on the gene axis, -1 if absent),
     `ctx`, `y` (fold change minus the training rows' generic response), `mask` (measured
     genes, the target's own gene excluded), `w` (row weight) and `offset` (training generic
@@ -99,11 +102,13 @@ class PseudobulkDataModule(L.LightningDataModule):
         batch_size: int = 256,
         context_batches: bool = False,
         response_k: int = 64,
+        pert_signature: bool = False,
     ):
         super().__init__()
         self.table_path, self.esm_path = Path(table), Path(esm)
         self.fold, self.n_folds, self.batch_size = fold, n_folds, batch_size
         self.context_batches, self.response_k = context_batches, response_k
+        self.pert_signature = pert_signature
         self.exclude, self.drop_targets = set(exclude), set(drop_targets)
         self.train: Rows | None = None
 
@@ -137,13 +142,30 @@ class PseudobulkDataModule(L.LightningDataModule):
             + [response_features(table, fit, basis)]
         )  # fmt: skip
 
+        # The target's own measured effect elsewhere, as a feature of the perturbation rather
+        # than of a gene node: built per context from the other contexts' training rows, so a
+        # row never sees its own label, and the model is told what the round's targets all have.
+        pert_feat = features[:, :-1]
+        if self.pert_signature:
+            per_context = np.stack(
+                [
+                    perturbation_features(
+                        table, fit & (table.context != c), basis, list(table.target)
+                    )
+                    for c in range(len(table.contexts))
+                ]
+            )
+            signature = per_context[table.context, np.arange(len(table))]
+            pert_feat = np.hstack([pert_feat, signature]).astype(np.float32)
+            self.n_features = pert_feat.shape[1]
+
         index = {g: i for i, g in enumerate(table.genes)}
         pert_idx = np.array([index.get(t, -1) for t in table.target])
         mask = table.mask().copy()
         mask[np.flatnonzero(pert_idx >= 0), pert_idx[pert_idx >= 0]] = False
         offset = self.generic[None, :] - context_generic(table)[table.context]
         tensors = {
-            "pert_feat": features[:, :-1],
+            "pert_feat": pert_feat,
             "target_expr": features[:, -1:],
             "pert_idx": pert_idx,
             "ctx": table.context,

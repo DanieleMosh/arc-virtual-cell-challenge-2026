@@ -427,6 +427,40 @@ def check_response_features_never_see_the_row(bundle: Bundle, tmp: Path) -> None
     assert h_new.shape == (len(table.genes), 16) and not torch.allclose(h_a, h_b), "per context"
 
 
+def check_perturbation_features_never_see_the_row(bundle: Bundle, tmp: Path) -> None:
+    """A target's own measured effect describes it — from the *other* contexts only, so a row's
+    own label never reaches its feature, and a target no context perturbed gets zeros."""
+    table_path, esm_path = planted_files(tmp)
+    dm = PseudobulkDataModule(table_path, esm_path, fold=1, response_k=8, pert_signature=True)
+    dm.setup()
+    base = PseudobulkDataModule(table_path, esm_path, fold=1, response_k=8)
+    base.setup()
+    assert dm.n_features - base.n_features == 9, "the signature adds k + 1 columns"
+
+    fit = folds(dm.table) != 1
+    feat = torch.cat([dm.train.tensors["pert_feat"], dm.val.tensors["pert_feat"]]).numpy()
+    target = np.concatenate([dm.table.target[fit], dm.table.target[~fit]])
+    ctx = np.concatenate([dm.table.context[fit], dm.table.context[~fit]])
+    sig = feat[:, base.n_features :]
+
+    # Only a target that is itself a gene of the table can have a signature; of those, a
+    # validation target's is zero everywhere, since its only rows are its own and a row is
+    # never a source for itself.
+    on_axis = np.isin(target, dm.table.genes)
+    held = np.isin(target, dm.table.target[~fit])
+    assert (held & on_axis).any() and not sig[held].any(), "a validation row reached its feature"
+    assert sig[~held & on_axis].any(), "no training row has a signature"
+    assert not sig[~on_axis].any(), "a target off the gene axis was given one"
+
+    # A training row's signature comes from the other context, so the two contexts disagree.
+    pairs: dict[str, dict[int, np.ndarray]] = {}
+    for i in np.flatnonzero(~held & on_axis):
+        pairs.setdefault(target[i], {})[int(ctx[i])] = sig[i]
+    both = [v for v in pairs.values() if len(v) == 2]
+    assert both and not np.allclose(both[0][0], both[0][1]), "the same signature in both contexts"
+    assert (sig[~held & on_axis, -1] > 0).all(), "the log1p-cells column is empty"
+
+
 def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
     """A short fit on the planted table generalises to unseen targets and reloads intact."""
     a, b = torch.tensor([[1.0, 2.0, 3.0, 9.0]]), torch.tensor([[2.0, 4.0, 6.0, -5.0]])
@@ -940,6 +974,7 @@ CHECKS = (
     check_residual_pearson_ranks_predictors,
     check_datamodule_serves_unseen_target_folds,
     check_response_features_never_see_the_row,
+    check_perturbation_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
     check_review_recovers_the_scale_and_pairs_targets,

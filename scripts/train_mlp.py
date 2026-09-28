@@ -39,6 +39,11 @@ def main() -> None:
     parser.add_argument("--dropout", type=float, default=0.2)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-2)
+    parser.add_argument(
+        "--pert-signature",
+        action="store_true",
+        help="describe a target by its measured effect in the other contexts, not ESM-2 alone",
+    )
     args = parser.parse_args()
 
     L.seed_everything(args.seed)
@@ -51,6 +56,7 @@ def main() -> None:
         exclude=tuple(args.exclude),
         drop_targets=drop,
         batch_size=args.batch_size,
+        pert_signature=args.pert_signature,
     )
     data.setup()
     model = DeltaMLP(
@@ -65,6 +71,7 @@ def main() -> None:
     settings = {
         "model": "mlp",
         "table": str(args.table),
+        "pert_signature": args.pert_signature,
         "fold": args.fold,
         "exclude": list(args.exclude),
         "dropped_targets": len(drop),
