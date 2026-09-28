@@ -63,6 +63,9 @@ def main() -> None:
         "--val-contexts", nargs="*", default=[], help="validate only on these contexts"
     )
     parser.add_argument(
+        "--response-k", type=int, default=64, help="PCA components of a knockdown signature"
+    )
+    parser.add_argument(
         "--pert-signature",
         action="store_true",
         help="describe a target by its measured effect in the other contexts, not ESM-2 alone",
@@ -81,6 +84,7 @@ def main() -> None:
         batch_size=args.batch_size,
         context_batches=True,
         pert_signature=args.pert_signature,
+        response_k=args.response_k,
         val_contexts=tuple(args.val_contexts),
     )
     data.setup()
@@ -124,6 +128,7 @@ def main() -> None:
         "layers": args.layers,
         "layer": args.layer,
         "pert_signature": args.pert_signature,
+        "response_k": args.response_k,
         "val_contexts": list(args.val_contexts),
         "fold": args.fold,
         "exclude": list(args.exclude),
