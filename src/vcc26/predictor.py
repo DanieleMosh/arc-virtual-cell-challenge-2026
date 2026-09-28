@@ -37,6 +37,10 @@ def model_class(run_dir: Path):
         from vcc26.gnn import DeltaRGAT
 
         return DeltaRGAT
+    if name == "deep":
+        from vcc26.deep import DeltaContext
+
+        return DeltaContext
     if name == "mlp":
         return DeltaMLP
     raise ValueError(f"{run_dir}: unknown model {name!r}")

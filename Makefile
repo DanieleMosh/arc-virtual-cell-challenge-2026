@@ -41,13 +41,16 @@ SUPPORT_SET_FILES = competition_train.h5 $(REPLOGLE_FILES) \
                     ESM2_pert_features.pt starter.toml gene_names.csv
 RUN_DIR ?= models/runs
 # mlp: the pseudobulk MLP (needs `make pseudobulk`) | rgat: the relational GNN (needs `make graph`
-# too) | state: Arc's VCC recipe (512-cell sets, 8-layer backbone) | state_sm: the paper's small variant
+# too) | deep: context-conditioned (vcc26.deep) | state: Arc's VCC recipe (512-cell sets, 8-layer backbone) | state_sm: the paper's small variant
 MODEL ?= state
 ifeq ($(MODEL),mlp)
 RUN_NAME ?= mlp--esm2-lfc--s0
 MAX_STEPS ?= 3000
 else ifeq ($(MODEL),rgat)
 RUN_NAME ?= rgat--string--s0
+MAX_STEPS ?= 3000
+else ifeq ($(MODEL),deep)
+RUN_NAME ?= deep--film--s0
 MAX_STEPS ?= 3000
 else
 RUN_NAME ?= $(subst _,-,$(MODEL))--esm2-40k--s42
@@ -199,6 +202,11 @@ train: ## Train the relational GNN on $(PSEUDOBULK) + $(GRAPH) into $(RUN_DIR)/$
 	uv run --extra train --extra gnn scripts/train_gnn.py --table $(PSEUDOBULK) \
 		--esm $(SUPPORT_SET)/ESM2_pert_features.pt --graph $(GRAPH) --output-dir $(RUN_DIR) \
 		--name $(RUN_NAME) --max-steps $(MAX_STEPS) $(TRAIN_ARGS)
+else ifeq ($(MODEL),deep)
+train: ## Train a context-conditioned model (ARCH=film|cross|adaln) into $(RUN_DIR)/$(RUN_NAME)
+	uv run --extra train scripts/train_deep.py --table $(PSEUDOBULK) \
+		--esm $(SUPPORT_SET)/ESM2_pert_features.pt --output-dir $(RUN_DIR) --name $(RUN_NAME) \
+		--max-steps $(MAX_STEPS) $(TRAIN_ARGS)
 else
 train: ## Train STATE ($(MODEL) + ESM-2 features) into $(RUN_DIR)/$(RUN_NAME); tracks to $$MLFLOW_TRACKING_URI
 	uv run --extra state --extra train scripts/train_state.py --support-set $(SUPPORT_SET) \
