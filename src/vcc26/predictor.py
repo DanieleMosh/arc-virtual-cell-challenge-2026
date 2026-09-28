@@ -71,6 +71,12 @@ class Predictor:
         self.generic = np.load(run_dir / "generic.npy")
         features = np.load(run_dir / "features.npz", allow_pickle=False)
         self.esm = dict(zip(features["names"].astype(str), features["esm"], strict=True))
+        self.signature = {}
+        if "signature" in features:  # the run described a target by its effect elsewhere
+            self.signature = dict(
+                zip(features["signature_names"].astype(str), features["signature"], strict=True)
+            )
+            self.no_signature = np.zeros(features["signature"].shape[1], dtype=np.float32)
         if measured is not None and measured.genes != self.model_genes:
             raise ValueError("the measured table is not on the run's gene axis")
         self.responses = Measured(measured, residual) if measured is not None else None
@@ -94,6 +100,14 @@ class Predictor:
         with torch.no_grad():
             self.nodes = self.model.encode(self.expr)
 
+    def features(self, target: str) -> np.ndarray:
+        """The row the model reads: the target's ESM-2 components, and its measured effect in
+        the training contexts when the run was trained with one (zeros when none measured it)."""
+        esm = self.esm[target]
+        if not self.signature:
+            return esm
+        return np.concatenate([esm, self.signature.get(target, self.no_signature)])
+
     def response(self, target: str | None, expression: float) -> np.ndarray:
         """Natural-log fold change per model gene."""
         if target in self.known:
@@ -101,7 +115,7 @@ class Predictor:
         if target not in self.esm:
             return self.generic
         batch = {
-            "pert_feat": torch.from_numpy(self.esm[target][None, :]).to(self.device),
+            "pert_feat": torch.from_numpy(self.features(target)[None, :]).to(self.device),
             "target_expr": torch.tensor([[expression]], dtype=torch.float32, device=self.device),
         }
         with torch.no_grad():

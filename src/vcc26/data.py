@@ -11,6 +11,7 @@ from vcc26.bundle import Bundle
 from vcc26.evaluate import context_generic, folds, generic
 from vcc26.features import (
     esm_features,
+    perturbation_features,
     response_basis,
     response_features,
     response_signatures,
@@ -75,7 +76,9 @@ class Rows(Dataset):
 class PseudobulkDataModule(L.LightningDataModule):
     """(context, target) rows of the pseudobulk table: target features -> residual fold change.
 
-    A batch holds `pert_feat` (ESM-2 components), `target_expr` (the target's expression in
+    A batch holds `pert_feat` (ESM-2 components, and with `pert_signature` the target's own
+    measured effect in the other contexts, see `vcc26.features.perturbation_features`),
+    `target_expr` (the target's expression in
     the row's controls), `pert_idx` (the target's position on the gene axis, -1 if absent),
     `ctx`, `y` (fold change minus the training rows' generic response), `mask` (measured
     genes, the target's own gene excluded), `w` (row weight) and `offset` (training generic
@@ -85,7 +88,8 @@ class PseudobulkDataModule(L.LightningDataModule):
     training context; `node_response` [contexts + 1, genes, k + 1] holds each gene's knockdown
     signature from the training rows of the *other* contexts (last: of all of them, for a new
     context), so no row's label reaches its own target's node; `fold=None` trains on everything.
-    `exclude` keeps contexts out and `drop_targets` a panel of targets, for an honest holdout.
+    `exclude` keeps contexts out and `drop_targets` a panel of targets, for an honest holdout;
+    `val_contexts` narrows validation to named contexts without narrowing training.
     """
 
     def __init__(
@@ -99,11 +103,16 @@ class PseudobulkDataModule(L.LightningDataModule):
         batch_size: int = 256,
         context_batches: bool = False,
         response_k: int = 64,
+        pert_signature: bool = False,
+        val_contexts: tuple[str, ...] = (),
     ):
         super().__init__()
         self.table_path, self.esm_path = Path(table), Path(esm)
         self.fold, self.n_folds, self.batch_size = fold, n_folds, batch_size
         self.context_batches, self.response_k = context_batches, response_k
+        self.pert_signature = pert_signature
+        self.val_contexts = set(val_contexts)
+        self.target_signature: dict[str, np.ndarray] = {}
         self.exclude, self.drop_targets = set(exclude), set(drop_targets)
         self.train: Rows | None = None
 
@@ -118,12 +127,15 @@ class PseudobulkDataModule(L.LightningDataModule):
         fit = folds(table, self.n_folds) != self.fold
         self.genes, self.table = table.genes, table
         self.generic = generic(table.rows(fit)).astype(np.float32)
-        self.n_features = features.shape[1] - 1
+        # `n_esm` is the width of the gene-side ESM table; `n_features` the width of a row's
+        # perturbation features, which the signature widens without touching the graph's nodes.
+        self.n_esm = features.shape[1] - 1
+        self.n_features = self.n_esm
         # What a graph model reads per node: the gene's ESM-2 components (zeros and a flag when
         # it has none) and each context's control expression, log1p counts per 10k.
         esm_index = {g: i for i, g in enumerate(self.esm_names)}
         rows = np.array([esm_index.get(g, -1) for g in table.genes])
-        self.node_esm = np.zeros((len(table.genes), self.n_features + 1), dtype=np.float32)
+        self.node_esm = np.zeros((len(table.genes), self.n_esm + 1), dtype=np.float32)
         self.node_esm[rows >= 0, :-1] = self.esm[rows[rows >= 0]]
         self.node_esm[:, -1] = rows >= 0
         self.control_expr = np.log1p(table.control).astype(np.float32)
@@ -137,13 +149,42 @@ class PseudobulkDataModule(L.LightningDataModule):
             + [response_features(table, fit, basis)]
         )  # fmt: skip
 
+        # The target's own measured effect elsewhere, as a feature of the perturbation rather
+        # than of a gene node. A row's sources are the *other contexts'* rows of the same target
+        # — never its own row, so no label leaks — which is exactly what prediction has: 294 of
+        # the round's 300 targets are measured in two or more contexts. Restricting sources to
+        # the training fold as well would be wrong here: a fold holds a target out of every
+        # context at once, so the feature would be zero for every validation row and the model
+        # would learn to ignore a feature that is present when it matters.
+        pert_feat = features[:, :-1]
+        if self.pert_signature:
+            per_context = np.stack(
+                [
+                    perturbation_features(table, table.context != c, basis, list(table.target))
+                    for c in range(len(table.contexts))
+                ]
+            )
+            signature = per_context[table.context, np.arange(len(table))]
+            # What a new context gets: every context's rows, since none of them is its own.
+            self.target_signature = dict(
+                zip(
+                    table.target,
+                    perturbation_features(
+                        table, np.ones(len(table), bool), basis, list(table.target)
+                    ),
+                    strict=True,
+                )
+            )
+            pert_feat = np.hstack([pert_feat, signature]).astype(np.float32)
+            self.n_features = pert_feat.shape[1]
+
         index = {g: i for i, g in enumerate(table.genes)}
         pert_idx = np.array([index.get(t, -1) for t in table.target])
         mask = table.mask().copy()
         mask[np.flatnonzero(pert_idx >= 0), pert_idx[pert_idx >= 0]] = False
         offset = self.generic[None, :] - context_generic(table)[table.context]
         tensors = {
-            "pert_feat": features[:, :-1],
+            "pert_feat": pert_feat,
             "target_expr": features[:, -1:],
             "pert_idx": pert_idx,
             "ctx": table.context,
@@ -157,7 +198,18 @@ class PseudobulkDataModule(L.LightningDataModule):
             for k, v in tensors.items()
         }
         self.train = Rows(**{k: v[fit] for k, v in tensors.items()})
-        self.val = Rows(**{k: v[~fit] for k, v in tensors.items()})
+        val = ~fit
+        if self.val_contexts:
+            # Validate where the round lives. Sources differ by orders of magnitude in how
+            # strongly their perturbations respond, so a fold spread over all of them measures
+            # mostly which sources it happened to draw; naming the contexts keeps the number
+            # comparable between runs and to the round. Training still sees every row.
+            missing = self.val_contexts - set(table.contexts)
+            if missing:
+                raise ValueError(f"unknown validation contexts {missing}")
+            keep = np.isin(table.context, [table.contexts.index(c) for c in self.val_contexts])
+            val = val & keep
+        self.val = Rows(**{k: v[val] for k, v in tensors.items()})
 
     def train_dataloader(self) -> DataLoader:
         if self.context_batches:

@@ -428,6 +428,80 @@ def check_response_features_never_see_the_row(bundle: Bundle, tmp: Path) -> None
     assert h_new.shape == (len(table.genes), 16) and not torch.allclose(h_a, h_b), "per context"
 
 
+def check_validation_can_be_restricted_to_contexts(bundle: Bundle, tmp: Path) -> None:
+    """`val_contexts` narrows validation without narrowing training, and rejects a typo."""
+    table_path, esm_path = planted_files(tmp)
+    dm = PseudobulkDataModule(table_path, esm_path, fold=1, val_contexts=("ctxB",))
+    dm.setup()
+    wide = PseudobulkDataModule(table_path, esm_path, fold=1)
+    wide.setup()
+    assert len(dm.train) == len(wide.train), "training rows were dropped"
+    assert 0 < len(dm.val) < len(wide.val), (len(dm.val), len(wide.val))
+    assert (dm.val.tensors["ctx"] == dm.table.contexts.index("ctxB")).all(), "other contexts"
+    try:
+        PseudobulkDataModule(table_path, esm_path, val_contexts=("nope",)).setup()
+    except ValueError as e:
+        assert "nope" in str(e)
+    else:
+        raise AssertionError("an unknown validation context was accepted")
+
+
+def check_perturbation_features_never_see_the_row(bundle: Bundle, tmp: Path) -> None:
+    """A target is described by its own measured effect in the *other* contexts: present for a
+    validation target too — that is what prediction has — but never taken from its own row."""
+    table_path, esm_path = planted_files(tmp)
+    dm = PseudobulkDataModule(table_path, esm_path, fold=1, response_k=8, pert_signature=True)
+    dm.setup()
+    base = PseudobulkDataModule(table_path, esm_path, fold=1, response_k=8)
+    base.setup()
+    assert dm.n_features - base.n_features == 9, "the signature adds k + 1 columns"
+    assert dm.n_esm == base.n_features, "the gene-side ESM width moved"
+
+    train_rows = folds(dm.table) != 1
+    feat = torch.cat([dm.train.tensors["pert_feat"], dm.val.tensors["pert_feat"]]).numpy()
+    target = np.concatenate([dm.table.target[train_rows], dm.table.target[~train_rows]])
+    ctx = np.concatenate([dm.table.context[train_rows], dm.table.context[~train_rows]])
+    sig = feat[:, dm.n_esm :]
+    on_axis = np.isin(target, dm.table.genes)
+    held = np.isin(target, dm.table.target[~train_rows])
+
+    # The feature must exist where it is judged: a held-out target is measured in both planted
+    # contexts, so its row in one sees the other. Only targets no context perturbed get zeros.
+    assert sig[held & on_axis].any(), "validation rows have no signature to learn from"
+    assert not sig[~on_axis].any(), "a target off the gene axis was given one"
+
+    # It is the *other* context's row: the two contexts of one target disagree, and the
+    # signature of a target measured in one context only is zero there.
+    pairs: dict[str, dict[int, np.ndarray]] = {}
+    for i in np.flatnonzero(on_axis):
+        pairs.setdefault(target[i], {})[int(ctx[i])] = sig[i]
+    both = [v for v in pairs.values() if len(v) == 2]
+    assert both and not np.allclose(both[0][0], both[0][1]), "the same signature in both contexts"
+    only = PseudobulkDataModule(table_path, esm_path, fold=None, response_k=8,
+                                pert_signature=True, exclude=("ctxB",))  # fmt: skip
+    only.setup()
+    assert not only.train.tensors["pert_feat"].numpy()[:, only.n_esm :].any(), (
+        "one context, no source"
+    )
+
+    # The gene-side ESM table keeps its own width, so a graph model still builds and runs.
+    assert dm.node_esm.shape[1] == dm.n_esm + 1 < dm.n_features, "node table followed pert_feat"
+    model = DeltaRGAT(dm.n_features, len(dm.genes), None, dm.node_esm, dm.control_expr,
+                      hidden=16, layers=1, heads=2, n_edges=0, n_relations=1)  # fmt: skip
+    batch = {k: v[:4] for k, v in dm.train.tensors.items()}
+    assert model(batch).shape == (4, len(dm.genes)), "a widened pert_feat broke the model"
+
+    # The run carries the signature, so prediction reads the same row the model was trained on.
+    fit(DeltaMLP(dm.n_features, len(dm.genes), hidden=16, rank=4), dm, tmp / "runs", "sig",
+        max_steps=5, settings={"model": "mlp"})  # fmt: skip
+    pred = predictor(tmp / "runs" / "sig", dm.genes, seed=SEED)
+    measured_target = next(t for t in dm.table.target if t in dm.genes)
+    row = pred.features(measured_target)
+    assert len(row) == dm.n_features, f"prediction row is {len(row)}, model wants {dm.n_features}"
+    assert row[dm.n_esm :].any(), "prediction fed zeros where training had a signature"
+    assert not pred.features("NOT_A_GENE_XYZ").any() if "NOT_A_GENE_XYZ" in pred.esm else True
+
+
 def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
     """A short fit on the planted table generalises to unseen targets and reloads intact."""
     a, b = torch.tensor([[1.0, 2.0, 3.0, 9.0]]), torch.tensor([[2.0, 4.0, 6.0, -5.0]])
@@ -1002,6 +1076,8 @@ CHECKS = (
     check_residual_pearson_ranks_predictors,
     check_datamodule_serves_unseen_target_folds,
     check_response_features_never_see_the_row,
+    check_validation_can_be_restricted_to_contexts,
+    check_perturbation_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_context_conditioning_reads_the_context,
     check_mlp_predictor_moves_only_what_it_predicts,
