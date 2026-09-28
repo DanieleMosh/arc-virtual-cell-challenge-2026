@@ -4,6 +4,7 @@ Run: `make test` (or `uv run tests/test_pipeline.py`). Builds a tiny synthetic b
 so it needs no downloaded data and runs in CI.
 """
 
+import dataclasses
 import importlib.util
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from vcc26.bundle import Bundle
 from vcc26.counts import resample
 from vcc26.data import PseudobulkDataModule
 from vcc26.evaluate import (
+    Measured,
     fold_of,
     folds,
     predict_generic,
@@ -333,6 +335,31 @@ def check_residual_pearson_ranks_predictors(bundle: Bundle, tmp: Path) -> None:
     rows_a = np.flatnonzero(table.context == 0)
     seen = residual_pearson(predict_signature(other, table.target[rows_a]), table, rows_a)[0]
     assert seen > 0.8, f"signature of a seen target scores {seen}"
+
+
+def check_measured_weighs_sources_by_depth(bundle: Bundle, tmp: Path) -> None:
+    """`depth`: a deep source outweighs a thin one. `shrink`: a thin target nears the generic."""
+    table, targets, _ = planted_table()
+    target = targets[20]
+    rows = np.flatnonzero(table.target == target)  # one row in each of the two contexts
+    cells = table.n_cells.astype(float)
+    cells[rows] = [1000, 10]
+    table = dataclasses.replace(table, n_cells=cells)
+    lfc = table.lfc()[rows]
+
+    plain = Measured(table).get(target)
+    assert np.allclose(plain, lfc.mean(0)), "default: every source weighs the same"
+    w = np.array([1000 / 1100, 10 / 110])
+    deep = Measured(table, depth=100).get(target)
+    assert np.allclose(deep, (w[:, None] * lfc).sum(0) / w.sum()), "depth: n / (n + n0)"
+    assert np.abs(deep - lfc[0]).mean() < np.abs(plain - lfc[0]).mean(), "deep source wins"
+    half = Measured(table, shrink=1010)  # N = 1010 cells: halfway back to the generic
+    assert np.allclose(half.get(target), half.generic + 0.5 * (plain - half.generic)), "shrink"
+    resid = Measured(table, residual=True).get(target)
+    assert np.allclose(Measured(table, residual=True, shrink=1010).get(target), 0.5 * resid), (
+        "residual: shrinks towards zero"
+    )
+    assert np.allclose(Measured(table, depth=100).get("absent"), half.generic), "unmeasured"
 
 
 def planted_files(tmp: Path, genes: list[str] | None = None) -> tuple[Path, Path]:
@@ -938,6 +965,7 @@ CHECKS = (
     check_singlecell_screen_lands_on_the_model_axis,
     check_orion_shards_sum_into_a_bulk_file,
     check_residual_pearson_ranks_predictors,
+    check_measured_weighs_sources_by_depth,
     check_datamodule_serves_unseen_target_folds,
     check_response_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,

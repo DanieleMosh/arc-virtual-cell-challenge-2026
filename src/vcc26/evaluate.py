@@ -76,12 +76,26 @@ class Measured:
     `residual`, each response has its source context's mean response removed, leaving only
     what is specific to the target — for a context whose common response is unlike the
     source's, the shared part is what would be transferred wrongly for every target.
+
+    A pseudobulk of n cells is a mean, its noise falling as 1/n, and in a thin screen most of
+    a target's apparent strength is that noise. `depth` (n0) weighs a source row n / (n + n0)
+    — inverse variance when the sources also differ by a spread n0 times smaller than one
+    cell's; None weighs every source equally. `shrink` (k) multiplies what a target's response
+    adds to the generic by N / (N + k), N its cells over all sources; None keeps it whole.
     """
 
-    def __init__(self, train: PseudobulkTable, residual: bool = False):
+    def __init__(
+        self,
+        train: PseudobulkTable,
+        residual: bool = False,
+        depth: float | None = None,
+        shrink: float | None = None,
+    ):
         self.generic = generic(train)
         self.targets = set(train.target)
         self._lfc, self._mask, self._target = train.lfc(), train.mask(), train.target
+        self._cells = train.n_cells.astype(float)
+        self.depth, self.shrink = depth, shrink
         if residual:
             self._lfc = self._lfc - context_generic(train)[train.context]
             self.generic = np.zeros_like(self.generic)
@@ -91,9 +105,16 @@ class Measured:
         seen = self._target == target
         if not seen.any():
             return self.generic
-        weight = self._mask[seen].astype(float)
-        mean = (self._lfc[seen] * weight).sum(0) / np.maximum(weight.sum(0), 1)
-        return np.where(weight.sum(0) > 0, mean, self.generic)
+        cells = self._cells[seen]
+        rows = np.ones(len(cells)) if self.depth is None else cells / (cells + self.depth)
+        weight = self._mask[seen] * rows[:, None]
+        total = weight.sum(0)
+        mean = (self._lfc[seen] * weight).sum(0) / np.where(total > 0, total, 1)
+        mean = np.where(total > 0, mean, self.generic)
+        if self.shrink is None:
+            return mean
+        n = cells.sum()
+        return self.generic + n / (n + self.shrink) * (mean - self.generic)
 
 
 def predict_signature(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:

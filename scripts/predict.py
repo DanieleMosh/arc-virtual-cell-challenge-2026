@@ -2,12 +2,14 @@
 
 Usage: uv run scripts/predict.py <control|knockdown|transfer|mlp> [--data DIR] [-o OUT.h5ad]
            [--signatures NPZ] [--run DIR] [--checkpoint FILE] [--measured TABLE.npz]
-           [--scale S] [--residual]
+           [--scale S] [--residual] [--depth N0] [--shrink K]
 
 `transfer` needs signatures built by scripts/build_signatures.py. `mlp` needs a run
 directory trained by scripts/train_mlp.py; with `--measured` (a pseudobulk table), targets
 some training context perturbed take that measured response instead of the model's.
 `--scale` multiplies the predicted log fold changes (1 = as measured / as predicted).
+`--depth N0` weighs each measuring source n / (n + N0) by its cells n, `--shrink K` pulls a
+target's measured response towards the generic by N / (N + K), N its cells over all sources.
 """
 
 import argparse
@@ -37,6 +39,8 @@ def main() -> None:
         action="store_true",
         help="mlp: measured responses minus their source's mean response",
     )
+    parser.add_argument("--depth", type=float, default=None, help="mlp: source weight n/(n+N0)")
+    parser.add_argument("--shrink", type=float, default=None, help="mlp: target shrink N/(N+K)")
     args = parser.parse_args()
     output = args.output or Path("predictions") / f"{args.baseline}.h5ad"
 
@@ -66,6 +70,8 @@ def main() -> None:
             args.checkpoint,
             seed=args.seed,
             residual=args.residual,
+            depth=args.depth,
+            shrink=args.shrink,
         )
     else:
         perturb = BASELINES[args.baseline]
