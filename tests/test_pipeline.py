@@ -478,6 +478,13 @@ def check_perturbation_features_never_see_the_row(bundle: Bundle, tmp: Path) -> 
     assert both and not np.allclose(both[0][0], both[0][1]), "the same signature in both contexts"
     assert (sig[~held & on_axis, -1] > 0).all(), "the log1p-cells column is empty"
 
+    # The gene-side ESM table keeps its own width, so a graph model still builds and runs.
+    assert dm.node_esm.shape[1] == dm.n_esm + 1 < dm.n_features, "node table followed pert_feat"
+    model = DeltaRGAT(dm.n_features, len(dm.genes), None, dm.node_esm, dm.control_expr,
+                      hidden=16, layers=1, heads=2, n_edges=0, n_relations=1)  # fmt: skip
+    batch = {k: v[:4] for k, v in dm.train.tensors.items()}
+    assert model(batch).shape == (4, len(dm.genes)), "a widened pert_feat broke the model"
+
 
 def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
     """A short fit on the planted table generalises to unseen targets and reloads intact."""

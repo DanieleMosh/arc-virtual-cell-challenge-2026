@@ -126,12 +126,15 @@ class PseudobulkDataModule(L.LightningDataModule):
         fit = folds(table, self.n_folds) != self.fold
         self.genes, self.table = table.genes, table
         self.generic = generic(table.rows(fit)).astype(np.float32)
-        self.n_features = features.shape[1] - 1
+        # `n_esm` is the width of the gene-side ESM table; `n_features` the width of a row's
+        # perturbation features, which the signature widens without touching the graph's nodes.
+        self.n_esm = features.shape[1] - 1
+        self.n_features = self.n_esm
         # What a graph model reads per node: the gene's ESM-2 components (zeros and a flag when
         # it has none) and each context's control expression, log1p counts per 10k.
         esm_index = {g: i for i, g in enumerate(self.esm_names)}
         rows = np.array([esm_index.get(g, -1) for g in table.genes])
-        self.node_esm = np.zeros((len(table.genes), self.n_features + 1), dtype=np.float32)
+        self.node_esm = np.zeros((len(table.genes), self.n_esm + 1), dtype=np.float32)
         self.node_esm[rows >= 0, :-1] = self.esm[rows[rows >= 0]]
         self.node_esm[:, -1] = rows >= 0
         self.control_expr = np.log1p(table.control).astype(np.float32)

@@ -97,6 +97,7 @@ class DeltaRGAT(DeltaModel):
         n_contexts: int | None = None,
         n_response: int | None = None,
         n_knockdown: int | None = None,
+        n_esm: int | None = None,
     ):
         """`graph`, `node_esm` [genes, esm dims + 1], `control_expr` [contexts, genes] (log1p
         CP10k of each training context's controls), `node_response` [contexts + 1, genes, k + 1]
@@ -111,6 +112,9 @@ class DeltaRGAT(DeltaModel):
             raise ValueError(f"unknown node features {unknown}; choose from {NODE_FEATURES}")
         if graph is not None:
             n_edges, n_relations = len(graph), len(graph.relations)
+        if node_esm is not None:  # the gene-side table: as wide as ESM, not as a feature row
+            n_esm = node_esm.shape[1] - 1
+        n_esm = n_features if n_esm is None else n_esm
         if control_expr is not None:
             n_contexts = len(control_expr)
         if node_response is not None:
@@ -126,7 +130,7 @@ class DeltaRGAT(DeltaModel):
         self.register_buffer("edge_index", torch.zeros(2, n_edges, dtype=torch.long))
         self.register_buffer("edge_type", torch.zeros(n_edges, dtype=torch.long))
         self.register_buffer("edge_attr", torch.zeros(n_edges, 1))
-        self.register_buffer("node_esm", torch.zeros(n_genes, n_features + 1))
+        self.register_buffer("node_esm", torch.zeros(n_genes, n_esm + 1))
         self.register_buffer("control_expr", torch.zeros(n_contexts or 0, n_genes))
         n_tables = (n_contexts or 0) + 1 if n_response else 0  # one per context + all rows
         self.register_buffer("node_response", torch.zeros(n_tables, n_genes, n_response or 0))
@@ -164,7 +168,7 @@ class DeltaRGAT(DeltaModel):
 
         in_dim = 0
         if "esm" in node_features:
-            in_dim += n_features + 1
+            in_dim += n_esm + 1
         if "expr" in node_features:
             in_dim += 1
         if "response" in node_features:
