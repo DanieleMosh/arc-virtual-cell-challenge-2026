@@ -43,9 +43,6 @@ def main() -> None:
         "--val-contexts", nargs="*", default=[], help="validate only on these contexts"
     )
     parser.add_argument(
-        "--val-contexts", nargs="*", default=[], help="validate only on these contexts"
-    )
-    parser.add_argument(
         "--pert-signature",
         action="store_true",
         help="describe a target by its measured effect in the other contexts, not ESM-2 alone",
