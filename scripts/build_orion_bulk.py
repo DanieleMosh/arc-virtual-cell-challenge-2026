@@ -17,6 +17,7 @@ output, so an interrupted run resumes. The result has the layout of Replogle's p
 import argparse
 import json
 import urllib.request
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -45,6 +46,27 @@ def fetch(rel: str, cache: Path) -> Path:
         urllib.request.urlretrieve(f"{REPO}/resolve/main/{rel}", part)
         part.rename(out)
     return out
+
+
+def prefetched(pending: list[str], cache: Path, downloads: int) -> Iterator[tuple[str, Path]]:
+    """(shard, local path) in order, up to 2 x `downloads` shards fetched ahead."""
+    pool = ThreadPoolExecutor(max_workers=downloads)  # the download is the slow part
+    ahead = {rel: pool.submit(fetch, rel, cache) for rel in pending[: 2 * downloads]}
+    for n, rel in enumerate(pending):
+        path = ahead.pop(rel).result()
+        if n + 2 * downloads < len(pending):
+            nxt = pending[n + 2 * downloads]
+            ahead[nxt] = pool.submit(fetch, nxt, cache)
+        yield rel, path
+
+
+def token_columns(genes: list[str], cache: Path) -> np.ndarray:
+    """Each Orion gene token's column on the model's gene axis (-1: not on it)."""
+    meta = pq.read_table(fetch("metadata/gene_metadata.parquet", cache)).to_pandas()
+    index = {g: i for i, g in enumerate(genes)}
+    columns = np.full(int(meta["gene_token_id"].max()) + 1, -1)
+    columns[meta["gene_token_id"]] = [index.get(g, -1) for g in meta["gene_name"].astype(str)]
+    return columns
 
 
 def shard_sums(
@@ -87,10 +109,7 @@ def main() -> None:
     cache.mkdir(parents=True, exist_ok=True)
 
     genes = pd.read_csv(args.genes, header=None)[0].astype(str).tolist()
-    meta = pq.read_table(fetch("metadata/gene_metadata.parquet", cache)).to_pandas()
-    index = {g: i for i, g in enumerate(genes)}
-    columns = np.full(int(meta["gene_token_id"].max()) + 1, -1)
-    columns[meta["gene_token_id"]] = [index.get(g, -1) for g in meta["gene_name"].astype(str)]
+    columns = token_columns(genes, cache)
     measured = np.zeros(len(genes), dtype=bool)
     measured[columns[columns >= 0]] = True
 
@@ -102,13 +121,7 @@ def main() -> None:
         rows = {t: i for i, t in enumerate(saved["targets"])}
     shards = shard_names(args.line)
     pending = [rel for rel in shards if rel not in done]
-    pool = ThreadPoolExecutor(max_workers=args.downloads)  # the download is the slow part
-    ahead = {rel: pool.submit(fetch, rel, cache) for rel in pending[: 2 * args.downloads]}
-    for n, rel in enumerate(pending):
-        path = ahead.pop(rel).result()
-        if n + 2 * args.downloads < len(pending):
-            nxt = pending[n + 2 * args.downloads]
-            ahead[nxt] = pool.submit(fetch, nxt, cache)
+    for n, (rel, path) in enumerate(prefetched(pending, cache, args.downloads)):
         names, part, count = shard_sums(path, columns, len(genes))
         new = [t for t in names if t not in rows]
         rows.update({t: len(rows) + i for i, t in enumerate(new)})

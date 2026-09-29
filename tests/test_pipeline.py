@@ -692,6 +692,64 @@ def check_orion_shards_sum_into_a_bulk_file(bundle: Bundle, tmp: Path) -> None:
     assert sums[1, :2].tolist() == [5.0, 2.0] and sums[:, 2:].sum() == 0, sums
 
 
+def check_orion_cells_hold_out_a_panel(bundle: Bundle, tmp: Path) -> None:
+    """Orion shards keep a panel's cells and a control sample no shard order changes, and the
+    result splits into a holdout on the measured genes. Needs pyarrow (the `state` extra)."""
+    if not importlib.util.find_spec("pyarrow"):
+        return
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
+    from build_orion_cells import LABEL, assemble, collect
+
+    # tokens 0..4 -> AAA, BBB, (off the axis), BBB again, DDD; measured genes AAA, BBB, DDD
+    columns = np.array([0, 1, -1, 1, 2])
+    shards = {
+        "LINE_Batch1": {
+            "gene_token_id": [[0, 1], [1, 3], [4], [0], [4], [0, 2]],
+            "gene_expression": [[5.0, 2.0], [1.0, 4.0], [7.0], [100.0], [3.0], [1.0, 9.0]],
+            "gene_target": ["Non-Targeting", "BBB", "DDD", "BBB", "Non-Targeting", "BBB"],
+            "pass_guide_filter": [1, 1, 1, 0, 1, 1],
+            "cell_barcode": ["c1", "c2", "c3", "c4", "c5", "c9"],
+        },
+        "LINE_Batch2": {
+            "gene_token_id": [[0], [0, 4], [1], [1]],
+            "gene_expression": [[1.0], [2.0, 2.0], [6.0], [3.0]],
+            "gene_target": ["Non-Targeting", "BBB", "Non-Targeting", "Non-Targeting"],
+            "pass_guide_filter": [1, 1, 1, 1],
+            "cell_barcode": ["c6", "c7", "c8", "c10"],
+        },
+    }
+    paths = {}
+    for name, table in shards.items():
+        paths[name] = tmp / f"{name}.parquet"
+        pq.write_table(pa.table(table), paths[name])
+    keys = pd.Series(pd.util.hash_array(np.array(["c1", "c5", "c6", "c8", "c10"], dtype=object)))
+    lowest = {["c1", "c5", "c6", "c8", "c10"][i] for i in keys.nsmallest(2).index}
+
+    held = []
+    for order in (["LINE_Batch1", "LINE_Batch2"], ["LINE_Batch2", "LINE_Batch1"]):
+        parts = tmp / f"cells-{order[0]}.parts"
+        shards_in_order = [(f"data/{n}.parquet", paths[n]) for n in order]
+        collect(shards_in_order, parts, columns, 3, {"BBB"}, 2, keep_shards=True)
+        held.append(assemble(parts, ["AAA", "BBB", "DDD"], 2))
+    for cells in held:
+        control = cells.obs["target_gene"] == LABEL
+        assert set(cells.obs_names[control]) == lowest, (cells.obs_names[control], lowest)
+        assert cells.obs["target_gene"][~control].tolist() == ["BBB"] * 3, "panel, filter passed"
+        bbb = cells[["c2", "c9", "c7"]].X.toarray()
+        assert bbb.tolist() == [[0, 5, 0], [1, 0, 0], [2, 0, 2]], f"tokens of BBB summed: {bbb}"
+    assert held[0].obs_names.tolist() == held[1].obs_names.tolist(), "not in shard order"
+
+    held[0].write_h5ad(tmp / "LINE_orion_cells.h5ad")
+    spec = HoldoutSpec(n_targets=300, n_cells=400, min_cells=1, n_controls=2, seed=SEED)
+    build(tmp / "LINE_orion_cells.h5ad", tmp / "holdout-line", "line", spec)
+    line = Bundle.load(tmp / "holdout-line")
+    assert line.genes == ["AAA", "BBB", "DDD"] and line.perts == {"BBB": 3}, line.perts
+    assert line.load_controls("line").n_obs == 2, "controls"
+
+
 def check_review_recovers_the_scale_and_pairs_targets(bundle: Bundle, tmp: Path) -> None:
     """Scored files -> leaderboard-scale intervals and paired gains, from the files alone."""
     rng = np.random.default_rng(21)
@@ -1044,6 +1102,7 @@ CHECKS = (
     check_replogle_bulk_lands_on_the_model_axis,
     check_singlecell_screen_lands_on_the_model_axis,
     check_orion_shards_sum_into_a_bulk_file,
+    check_orion_cells_hold_out_a_panel,
     check_residual_pearson_ranks_predictors,
     check_datamodule_serves_unseen_target_folds,
     check_response_features_never_see_the_row,

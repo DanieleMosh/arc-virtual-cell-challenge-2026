@@ -286,6 +286,15 @@ genes); nothing goes to the leaderboard without a positive local aggregate.
 HepG2 is the run's zero-shot holdout (`configs/support_set.toml`); use `HOLDOUT=jurkat` for
 a second opinion only with a model that did not train on Jurkat.
 
+A support-set context is the wrong regime for DE-call questions: its essential targets respond
+strongly, and a recipe that sits at the baseline on the board's `fid`/`jac` scores well above it
+there. `make orion-holdout ORION_LINE=HEK293T` (or `HCT116`) builds a holdout closer to the round:
+X-Atlas/Orion's own cells of the round's targets (`PANEL`, default the validation round's
+`pert_counts.csv`), up to 400 each, plus 18,400 of its Non-Targeting cells, on the round's genes
+that Orion measures (`scripts/build_orion_cells.py`, then `make_holdout.py`). The line's bulk
+must then leave the measured table
+(`PseudobulkTable.load(...).exclude({'HEK293T_orion_bulk_01'})`), or its label is the input.
+
 ## The relational GNN
 
 `DeltaRGAT` (`src/vcc26/gnn.py`, PyTorch Geometric's `RGATConv`) is the MLP's successor on the
