@@ -72,16 +72,22 @@ def predict_generic(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:
 class Measured:
     """Per-target measured responses of a table: the mean fold change across its contexts.
 
+    Rows measuring the same target are averaged with weight `n_cells ** cell_power`, so a
+    30-cell row does not count as much as a 900-cell one; `0` is a plain mean.
+
     Computed once (the fold-change table is rows x genes); `get` is then a lookup. With
     `residual`, each response has its source context's mean response removed, leaving only
     what is specific to the target — for a context whose common response is unlike the
     source's, the shared part is what would be transferred wrongly for every target.
     """
 
-    def __init__(self, train: PseudobulkTable, residual: bool = False):
+    def __init__(self, train: PseudobulkTable, residual: bool = False, cell_power: float = 0.0):
         self.generic = generic(train)
         self.targets = set(train.target)
         self._lfc, self._mask, self._target = train.lfc(), train.mask(), train.target
+        # A pseudobulk's noise falls as 1/sqrt(cells), so `cell_power=0.5` is the
+        # inverse-variance weighting of rows that measure the same target at different depths.
+        self._cell_weight = np.asarray(train.n_cells, dtype=float) ** cell_power
         if residual:
             self._lfc = self._lfc - context_generic(train)[train.context]
             self.generic = np.zeros_like(self.generic)
@@ -91,9 +97,10 @@ class Measured:
         seen = self._target == target
         if not seen.any():
             return self.generic
-        weight = self._mask[seen].astype(float)
-        mean = (self._lfc[seen] * weight).sum(0) / np.maximum(weight.sum(0), 1)
-        return np.where(weight.sum(0) > 0, mean, self.generic)
+        weight = self._mask[seen].astype(float) * self._cell_weight[seen][:, None]
+        total = weight.sum(0)
+        mean = (self._lfc[seen] * weight).sum(0) / np.maximum(total, 1e-12)
+        return np.where(total > 0, mean, self.generic)
 
 
 def predict_signature(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:

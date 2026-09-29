@@ -21,6 +21,7 @@ from vcc26.bundle import Bundle
 from vcc26.counts import resample
 from vcc26.data import PseudobulkDataModule
 from vcc26.evaluate import (
+    Measured,
     fold_of,
     folds,
     predict_generic,
@@ -494,6 +495,46 @@ def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -
     assert abs(silent(controls, None) - controls).nnz == 0, "a target off the axis moved cells"
 
 
+def check_measured_mean_weighs_rows_by_their_cells(bundle: Bundle, tmp: Path) -> None:
+    """Two screens measuring the same target are not equally trustworthy.
+
+    A pseudobulk's noise falls as 1/sqrt(cells), so `cell_power=0.5` is inverse-variance
+    weighting; `0` (the default) keeps the plain mean every existing run used.
+    """
+    genes = bundle.genes
+    n = len(genes)
+    # one target, measured twice, disagreeing: the thin row sees a rise, the deep row a fall
+    # (counts per 10k against a control of 1; `lfc` adds EPS=1 to both sides)
+    thin = np.full(n, 9.0, dtype=np.float32)  # log(10/2) = +1.61
+    deep = np.full(n, 0.0, dtype=np.float32)  # log(1/2)  = -0.69
+    table = PseudobulkTable(
+        genes=genes,
+        contexts=["thin_screen", "deep_screen"],
+        target=np.array(["AAA", "AAA"]),
+        context=np.array([0, 1]),
+        mean=np.stack([thin, deep]),
+        control=np.ones((2, n), dtype=np.float32),
+        n_cells=np.array([25, 2500]),
+        measured=np.ones((2, n), dtype=bool),
+    )
+    lfc = table.lfc()
+    assert lfc[0].mean() > 1.0 and lfc[1].mean() < -0.5, "the fixture is not what it claims"
+
+    plain = Measured(table).get("AAA")
+    assert np.allclose(plain, lfc.mean(0)), "the default stopped being a plain mean"
+
+    weighted = Measured(table, cell_power=0.5).get("AAA")
+    assert weighted.mean() < plain.mean(), "cell weighting did not favour the deep row"
+    # sqrt(2500) = 50 against sqrt(25) = 5, so the deep row carries 10/11 of the weight
+    expected = (5 * lfc[0] + 50 * lfc[1]) / 55
+    assert np.allclose(weighted, expected), "not the stated weighted mean"
+
+    # and the weighting must not invent a response where nothing was measured
+    assert np.allclose(Measured(table, cell_power=0.5).get("ZZZ"), Measured(table).generic), (
+        "an unmeasured target stopped falling back to the generic"
+    )
+
+
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
     """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
     # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
@@ -942,6 +983,7 @@ CHECKS = (
     check_response_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
+    check_measured_mean_weighs_rows_by_their_cells,
     check_review_recovers_the_scale_and_pairs_targets,
     check_graph_builds_typed_relations,
     check_rgat_reads_responses_off_the_graph,
