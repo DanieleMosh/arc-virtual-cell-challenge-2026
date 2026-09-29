@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import anndata as ad
+import h5py
 import numpy as np
 import scipy.sparse as sp
 
@@ -96,6 +97,90 @@ def from_replogle_bulk(path: Path | str, genes: list[str], min_cells: int = 20) 
         cp10k(sums[symbol == CONTROL].sum(0)).astype(np.float32),
         measured,
     )
+
+
+def from_de_stats(
+    path: Path | str,
+    genes: list[str],
+    condition: str,
+    min_cells: int = 20,
+    require_ontarget: bool = True,
+) -> Pseudobulk:
+    """A published per-target differential-expression table as a `Pseudobulk`.
+
+    Written for `GWCD4i.DE_stats.h5ad` (Zhu et al. 2026, genome-scale CRISPRi in primary
+    human CD4+ T cells), which ships fold changes rather than counts: `layers/log_fc` is
+    [target x condition, genes] natural-log fold change against that condition's controls.
+
+    The rest of the pipeline reads counts and derives fold changes with
+    `lfc() = log((mean + EPS) / (control + EPS))`, so the published values are inverted
+    through that relation against a flat pseudo-control of `EPS`: `mean = 2 * EPS * exp(lfc)
+    - EPS` reproduces `lfc` exactly. A mean cannot go negative, which puts a floor of
+    `log(0.5) = -0.693` on a representable decrease; stronger decreases (about 3% of values)
+    are clipped there. The count model clips at +-3 regardless.
+
+    `condition` picks one of the file's culture conditions (`Rest`, `Stim8hr`, `Stim48hr`).
+    With `require_ontarget`, rows whose knockdown was not significant, whose target is not
+    expressed, or which are flagged for distal off-target activity are dropped: the file
+    scores those itself and they are not measurements of the intended perturbation.
+    """
+    path = Path(path)
+    with h5py.File(path, "r") as f:
+        obs = f["obs"]
+        cond = _categorical(obs["culture_condition"])
+        target = _categorical(obs["target_contrast_gene_name"])
+        keep = cond == condition
+        if require_ontarget:
+            keep &= obs["ontarget_significant"][:].astype(bool)
+            keep &= ~obs["low_target_gex"][:].astype(bool)
+            keep &= ~obs["distal_offtarget_flag"][:].astype(bool)
+        keep &= np.nan_to_num(obs["n_cells_target"][:]) >= min_cells
+        keep &= target != CONTROL
+        rows = np.flatnonzero(keep)
+        if not len(rows):
+            raise ValueError(f"{path}: no rows for condition {condition!r}")
+        cells = np.nan_to_num(obs["n_cells_target"][:][rows])
+        symbol = target[rows]
+        names = np.asarray(f["var"]["gene_name"].asstr()[:])
+        log_fc = f["layers/log_fc"][rows]
+
+    index = {g: i for i, g in enumerate(genes)}
+    cols = np.array([index.get(g, -1) for g in names])
+    measured = np.zeros(len(genes), dtype=bool)
+    measured[cols[cols >= 0]] = True
+
+    # one row per target: the cell-weighted mean of its rows' fold changes. `cols` maps a
+    # source column to the model axis, so both sides are indexed by it in the same order.
+    src = np.flatnonzero(cols >= 0)
+    dst = cols[src]
+    targets = sorted(set(symbol.tolist()))
+    row_of = {t: i for i, t in enumerate(targets)}
+    total = np.zeros((len(targets), len(genes)))
+    weight = np.zeros(len(targets))
+    values = np.nan_to_num(np.asarray(log_fc, dtype=np.float64)[:, src])
+    for i, t in enumerate(symbol):
+        total[row_of[t], dst] += values[i] * cells[i]
+        weight[row_of[t]] += cells[i]
+    lfc = total / np.maximum(weight, 1e-12)[:, None]
+
+    floor = np.log(EPS / (EPS + EPS))  # a mean of 0 against a pseudo-control of EPS
+    mean = 2 * EPS * np.exp(np.maximum(lfc, floor)) - EPS
+    return Pseudobulk(
+        f"{path.stem}_{condition}",
+        genes,
+        targets,
+        np.maximum(mean, 0.0).astype(np.float32),
+        weight.astype(np.int64),
+        np.full(len(genes), EPS, dtype=np.float32),
+        measured,
+    )
+
+
+def _categorical(group) -> np.ndarray:
+    """An AnnData obs column as strings, stored as a categorical or as a plain array."""
+    if isinstance(group, h5py.Group):  # {categories, codes}
+        return np.asarray(group["categories"].asstr()[:])[group["codes"][:]]
+    return np.asarray(group.asstr()[:])
 
 
 def from_singlecell(

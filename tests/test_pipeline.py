@@ -39,6 +39,7 @@ from vcc26.pseudobulk import (
     Pseudobulk,
     PseudobulkTable,
     agreement,
+    from_de_stats,
     from_h5,
     from_replogle_bulk,
     from_singlecell,
@@ -494,6 +495,73 @@ def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -
     assert abs(silent(controls, None) - controls).nnz == 0, "a target off the axis moved cells"
 
 
+def check_de_stats_round_trips_published_fold_changes(bundle: Bundle, tmp: Path) -> None:
+    """A published fold-change table must come back out of the pipeline unchanged.
+
+    `from_de_stats` has no counts to work from, so it inverts `lfc()` against a flat
+    pseudo-control. If that algebra is wrong every downstream number is quietly wrong, so
+    this plants known fold changes and asserts `PseudobulkTable.lfc()` returns them.
+    """
+    import h5py
+
+    genes = bundle.genes
+    names = genes[1:4] + ["NOT_ON_THE_AXIS"]  # a source gene the model axis lacks
+    rng = np.random.default_rng(3)
+    planted = np.clip(rng.normal(0, 0.4, (4, len(names))), np.log(0.5), None)
+    path = tmp / "de_stats.h5ad"
+    with h5py.File(path, "w") as f:
+        f.create_dataset("layers/log_fc", data=planted)
+        obs = f.create_group("obs")
+        obs.create_dataset("culture_condition", data=np.array([b"Rest", b"Rest", b"Rest", b"Stim"]))
+        obs.create_dataset(
+            "target_contrast_gene_name", data=np.array([b"AAA", b"AAA", b"BBB", b"AAA"])
+        )
+        obs.create_dataset("ontarget_significant", data=np.array([True, True, True, True]))
+        obs.create_dataset("low_target_gex", data=np.array([False, False, False, False]))
+        obs.create_dataset("distal_offtarget_flag", data=np.array([False, False, False, False]))
+        obs.create_dataset("n_cells_target", data=np.array([100.0, 300.0, 50.0, 999.0]))
+        f.create_dataset("var/gene_name", data=np.array([n.encode() for n in names]))
+
+    pb = from_de_stats(path, genes, "Rest")
+    assert pb.targets == ["AAA", "BBB"], f"targets {pb.targets}"
+    assert list(pb.n_cells) == [400, 50], "rows of one target are not pooled by cells"
+    assert pb.measured.sum() == 3, "the gene off the model axis was not dropped"
+
+    table = PseudobulkTable.concat([pb])
+    got = table.lfc()
+    # AAA is the 100/300-cell weighted mean of rows 0 and 1; BBB is row 2 alone
+    want = np.stack([(100 * planted[0] + 300 * planted[1]) / 400, planted[2]])
+    for i, target in enumerate(pb.targets):
+        for j, name in enumerate(names[:3]):
+            assert abs(got[i, genes.index(name)] - want[i, j]) < 1e-5, (
+                f"{target}/{name}: {got[i, genes.index(name)]} != {want[i, j]}"
+            )
+
+    # a decrease below the representable floor is clipped, not silently wrapped
+    deep = np.full((1, len(names)), -2.0)
+    path2 = tmp / "de_deep.h5ad"
+    with h5py.File(path2, "w") as f:
+        f.create_dataset("layers/log_fc", data=deep)
+        obs = f.create_group("obs")
+        obs.create_dataset("culture_condition", data=np.array([b"Rest"]))
+        obs.create_dataset("target_contrast_gene_name", data=np.array([b"AAA"]))
+        obs.create_dataset("ontarget_significant", data=np.array([True]))
+        obs.create_dataset("low_target_gex", data=np.array([False]))
+        obs.create_dataset("distal_offtarget_flag", data=np.array([False]))
+        obs.create_dataset("n_cells_target", data=np.array([100.0]))
+        f.create_dataset("var/gene_name", data=np.array([n.encode() for n in names]))
+    clipped = PseudobulkTable.concat([from_de_stats(path2, genes, "Rest")]).lfc()
+    floor = np.log(0.5)
+    assert abs(clipped[0, genes.index(names[0])] - floor) < 1e-5, "floor is not log(0.5)"
+    assert (clipped >= floor - 1e-6).all(), "a value fell below the representable floor"
+
+    # the quality filters must actually drop rows
+    with h5py.File(path, "r+") as f:
+        f["obs/ontarget_significant"][:] = np.array([False, True, True, True])
+    pooled = from_de_stats(path, genes, "Rest")
+    assert list(pooled.n_cells) == [300, 50], "a non-significant knockdown was kept"
+
+
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
     """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
     # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
@@ -942,6 +1010,7 @@ CHECKS = (
     check_response_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
+    check_de_stats_round_trips_published_fold_changes,
     check_review_recovers_the_scale_and_pairs_targets,
     check_graph_builds_typed_relations,
     check_rgat_reads_responses_off_the_graph,
