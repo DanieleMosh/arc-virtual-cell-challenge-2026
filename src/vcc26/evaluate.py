@@ -72,6 +72,9 @@ def predict_generic(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:
 class Measured:
     """Per-target measured responses of a table: the mean fold change across its contexts.
 
+    `cells[target]` is how many cells back that target's measurement, for callers that
+    weigh a thin measurement against a model's prediction.
+
     Computed once (the fold-change table is rows x genes); `get` is then a lookup. With
     `residual`, each response has its source context's mean response removed, leaving only
     what is specific to the target — for a context whose common response is unlike the
@@ -85,6 +88,12 @@ class Measured:
         if residual:
             self._lfc = self._lfc - context_generic(train)[train.context]
             self.generic = np.zeros_like(self.generic)
+        # How much measurement stands behind each target, summed over its contexts. A
+        # response from 22 cells and one from 3,431 are not equally trustworthy, and on a
+        # held-out context transfer quality tracks this (r = +0.40 with log1p cells).
+        self.cells: dict[str, int] = {}
+        for target, n in zip(train.target, train.n_cells, strict=True):
+            self.cells[target] = self.cells.get(target, 0) + int(n)
 
     def get(self, target: str) -> np.ndarray:
         """The target's mean measured fold change, the generic where no context measures a gene."""

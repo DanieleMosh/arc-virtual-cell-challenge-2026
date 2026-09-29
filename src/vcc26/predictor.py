@@ -55,6 +55,8 @@ class Predictor:
         seed: int = 0,
         device: str | None = None,
         residual: bool = False,
+        blend_max: float = 0.0,
+        blend_cells: float = 600.0,
     ):
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -76,6 +78,7 @@ class Predictor:
         self.responses = Measured(measured, residual) if measured is not None else None
         self.known = self.responses.targets if self.responses is not None else set()
 
+        self.blend_max, self.blend_cells = blend_max, blend_cells
         self.genes, self.scale = genes, scale
         self.cols = gene_columns(self.model_genes, genes)
         self.present = self.cols >= 0
@@ -94,12 +97,34 @@ class Predictor:
         with torch.no_grad():
             self.nodes = self.model.encode(self.expr)
 
+    def weight(self, target: str) -> float:
+        """How much of the model to mix into a measured response, from how thin it is.
+
+        `blend_max / (1 + cells / blend_cells)`: a target nothing measured takes the model
+        outright, one measured deeply keeps its measurement. 0 (the default) never blends.
+        """
+        if self.blend_max <= 0 or self.responses is None:
+            return 0.0
+        return self.blend_max / (1 + self.responses.cells.get(target, 0) / self.blend_cells)
+
     def response(self, target: str | None, expression: float) -> np.ndarray:
-        """Natural-log fold change per model gene."""
+        """Natural-log fold change per model gene.
+
+        A measured response is used as it is, unless `blend_max` asks for the model to be
+        mixed in where the measurement is thin (see `weight`).
+        """
         if target in self.known:
-            return self.responses.get(target)
+            w = self.weight(target) if target in self.esm else 0.0
+            measured = self.responses.get(target)
+            if w <= 0:
+                return measured
+            return (1 - w) * measured + w * self.model_response(target, expression)
         if target not in self.esm:
             return self.generic
+        return self.model_response(target, expression)
+
+    def model_response(self, target: str, expression: float) -> np.ndarray:
+        """What the model alone predicts for a target, on the same scale as `generic`."""
         batch = {
             "pert_feat": torch.from_numpy(self.esm[target][None, :]).to(self.device),
             "target_expr": torch.tensor([[expression]], dtype=torch.float32, device=self.device),

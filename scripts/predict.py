@@ -2,12 +2,14 @@
 
 Usage: uv run scripts/predict.py <control|knockdown|transfer|mlp> [--data DIR] [-o OUT.h5ad]
            [--signatures NPZ] [--run DIR] [--checkpoint FILE] [--measured TABLE.npz]
-           [--scale S] [--residual]
+           [--scale S] [--blend-max W --blend-cells N] [--residual]
 
 `transfer` needs signatures built by scripts/build_signatures.py. `mlp` needs a run
 directory trained by scripts/train_mlp.py; with `--measured` (a pseudobulk table), targets
 some training context perturbed take that measured response instead of the model's.
 `--scale` multiplies the predicted log fold changes (1 = as measured / as predicted).
+`--blend-max` mixes the model into a measured response in inverse proportion to how
+many cells back it, halving at `--blend-cells` (see `vcc26.predictor.Predictor.weight`).
 """
 
 import argparse
@@ -32,6 +34,15 @@ def main() -> None:
     parser.add_argument("--checkpoint", default=None, help="mlp: file under checkpoints/")
     parser.add_argument("--measured", type=Path, default=None, help="mlp: pseudobulk table")
     parser.add_argument("--scale", type=float, default=1.0)
+    parser.add_argument(
+        "--blend-max",
+        type=float,
+        default=0.0,
+        help="mix the model into a measured response where it is thin (0 = never)",
+    )
+    parser.add_argument(
+        "--blend-cells", type=float, default=600.0, help="cells at which the mix is halved"
+    )
     parser.add_argument(
         "--residual",
         action="store_true",
@@ -66,6 +77,8 @@ def main() -> None:
             args.checkpoint,
             seed=args.seed,
             residual=args.residual,
+            blend_max=args.blend_max,
+            blend_cells=args.blend_cells,
         )
     else:
         perturb = BASELINES[args.baseline]

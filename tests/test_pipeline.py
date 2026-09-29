@@ -494,6 +494,47 @@ def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -
     assert abs(silent(controls, None) - controls).nnz == 0, "a target off the axis moved cells"
 
 
+def check_blend_leans_on_the_model_where_the_measurement_is_thin(bundle: Bundle, tmp: Path) -> None:
+    """A measured response is trusted in proportion to the cells behind it.
+
+    On a held-out context, transfer quality tracks measurement depth, so a target measured in
+    22 cells should not outrank the model as firmly as one measured in thousands. `blend_max`
+    mixes the model in by `blend_max / (1 + cells / blend_cells)`; 0 keeps the old behaviour.
+    """
+    table_path, esm_path = planted_files(tmp, genes=bundle.genes)
+    data = PseudobulkDataModule(table_path, esm_path, fold=None, batch_size=32)
+    model = DeltaMLP(4, len(bundle.genes), hidden=16, rank=4, dropout=0.0)
+    fit(model, data, tmp / "runs", "blend", max_steps=20)
+    run = tmp / "runs" / "blend"
+    measured = PseudobulkTable.load(table_path)
+    target = measured.target[0]
+
+    plain = predictor(run, bundle.genes, measured=measured, seed=SEED)
+    assert plain.weight(target) == 0.0, "blending is not off by default"
+    assert measured.n_cells.sum() > 0 and plain.responses.cells[target] > 0, "no cell counts"
+
+    # the weight has to fall as the measurement gets deeper, and never leave [0, blend_max]
+    blended = predictor(run, bundle.genes, measured=measured, seed=SEED, blend_max=1.0)
+    weights = []
+    for cells in (0, 100, 600, 10_000):
+        blended.responses.cells[target] = cells
+        weights.append(blended.weight(target))
+    assert weights[0] == 1.0, "a target nothing measured must take the model outright"
+    assert all(a > b for a, b in zip(weights, weights[1:], strict=False)), f"not decaying {weights}"
+    assert abs(weights[2] - 0.5) < 1e-9, "blend_cells is not the half-weight point"
+    assert all(0.0 <= w <= 1.0 for w in weights), "weight left [0, blend_max]"
+
+    # and the blended response must actually sit between the two it mixes
+    blended.responses.cells[target] = 600
+    expr = 1.0
+    only_measured = plain.response(target, expr)
+    only_model = plain.model_response(target, expr)
+    mixed = blended.response(target, expr)
+    assert np.allclose(mixed, 0.5 * (only_measured + only_model)), "not the stated mixture"
+    moved = np.abs(mixed - only_measured).sum()
+    assert moved > 0, "blending changed nothing"
+
+
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
     """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
     # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
@@ -942,6 +983,7 @@ CHECKS = (
     check_response_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
+    check_blend_leans_on_the_model_where_the_measurement_is_thin,
     check_review_recovers_the_scale_and_pairs_targets,
     check_graph_builds_typed_relations,
     check_rgat_reads_responses_off_the_graph,
