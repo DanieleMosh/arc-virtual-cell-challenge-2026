@@ -18,7 +18,7 @@ from scipy.stats import false_discovery_control, mannwhitneyu
 
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL, transfer
 from vcc26.bundle import Bundle
-from vcc26.counts import resample
+from vcc26.counts import rates, resample, sharpen
 from vcc26.data import PseudobulkDataModule
 from vcc26.evaluate import (
     fold_of,
@@ -873,6 +873,33 @@ def called(a: np.ndarray, b: np.ndarray, alpha: float = 0.05) -> int:
     keep = (a.std(0) > 0) | (b.std(0) > 0)
     p = mannwhitneyu(a[:, keep], b[:, keep], axis=0).pvalue
     return int((false_discovery_control(p) < alpha).sum())
+
+
+def check_sharpen_reshapes_magnitudes_without_touching_the_ranking(
+    bundle: Bundle, tmp: Path
+) -> None:
+    """`sharpen` is the knob `scale` is not: it concentrates the response in the genes that
+    already moved most, while leaving every gene's sign, the ranking and the mean magnitude
+    alone. A uniform scale changes the magnitudes instead, which is what `nmae` charges for."""
+    rng = np.random.default_rng(11)
+    lfc = rng.normal(0, 0.6, 500)
+    assert np.array_equal(sharpen(lfc, 1.0), lfc), "power 1 is not the identity"
+
+    for power in (1.5, 2.0, 3.0):
+        out = sharpen(lfc, power)
+        assert np.array_equal(np.sign(out), np.sign(lfc)), f"power {power} flipped a sign"
+        order = np.argsort(np.abs(lfc))
+        assert np.all(np.diff(np.abs(out)[order]) >= -1e-9), f"power {power} reordered genes"
+        assert abs(np.abs(out).mean() / np.abs(lfc).mean() - 1) < 1e-9, "mean magnitude moved"
+        # the point of the reshape: the strongest genes take a larger share of the response
+        top = np.argsort(-np.abs(lfc))[:50]
+        before = np.abs(lfc[top]).sum() / np.abs(lfc).sum()
+        after = np.abs(out[top]).sum() / np.abs(out).sum()
+        assert after > before + 0.02, f"power {power} did not concentrate: {before} -> {after}"
+
+    # and it reaches the count model, where a scale of 1 would otherwise be the identity
+    assert not np.allclose(rates(lfc, 1.0, power=2.0), rates(lfc, 1.0)), "rates ignores power"
+    assert np.allclose(rates(lfc, 1.0, power=1.0), rates(lfc, 1.0)), "power 1 changed rates"
 
 
 def check_resample_keeps_the_noise(bundle: Bundle, tmp: Path) -> None:

@@ -2,12 +2,13 @@
 
 Usage: uv run scripts/predict.py <control|knockdown|transfer|mlp> [--data DIR] [-o OUT.h5ad]
            [--signatures NPZ] [--run DIR] [--checkpoint FILE] [--measured TABLE.npz]
-           [--scale S] [--residual]
+           [--scale S] [--power P] [--residual]
 
 `transfer` needs signatures built by scripts/build_signatures.py. `mlp` needs a run
 directory trained by scripts/train_mlp.py; with `--measured` (a pseudobulk table), targets
 some training context perturbed take that measured response instead of the model's.
-`--scale` multiplies the predicted log fold changes (1 = as measured / as predicted).
+`--scale` multiplies the predicted log fold changes (1 = as measured / as predicted);
+`--power` instead reshapes their magnitudes at a fixed mean size (`vcc26.counts.sharpen`).
 """
 
 import argparse
@@ -32,6 +33,12 @@ def main() -> None:
     parser.add_argument("--checkpoint", default=None, help="mlp: file under checkpoints/")
     parser.add_argument("--measured", type=Path, default=None, help="mlp: pseudobulk table")
     parser.add_argument("--scale", type=float, default=1.0)
+    parser.add_argument(
+        "--power",
+        type=float,
+        default=1.0,
+        help="reshape response magnitudes, keeping sign, rank and mean size (1 = off)",
+    )
     parser.add_argument(
         "--residual",
         action="store_true",
@@ -66,6 +73,7 @@ def main() -> None:
             args.checkpoint,
             seed=args.seed,
             residual=args.residual,
+            power=args.power,
         )
     else:
         perturb = BASELINES[args.baseline]

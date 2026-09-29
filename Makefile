@@ -11,6 +11,7 @@ HOLDOUT ?= hepg2
 SIGNATURES ?= models/signatures/all.npz
 # transfer: multiplier on the signature
 SCALE ?= 1.0
+POWER ?= 1.0
 STATE_REPO ?= arcinstitute/st-x-replogle-full
 STATE_RUN ?= k562_0.99
 MODEL_DIR ?= models/$(notdir $(STATE_REPO))/$(STATE_RUN)
@@ -80,7 +81,7 @@ predict: ## Build $(PRED).h5ad with the STATE model in $(MODEL_DIR)
 else
 predict: ## Build $(PRED).h5ad with the chosen BASELINE (control | knockdown | transfer | mlp)
 	uv run scripts/predict.py $(BASELINE) --data $(DATA) -o $(PRED).h5ad \
-		--signatures $(SIGNATURES) --scale $(SCALE) $(MLP_ARGS)
+		--signatures $(SIGNATURES) --scale $(SCALE) --power $(POWER) $(MLP_ARGS)
 endif
 
 prep: ## Validate and package $(PRED).h5ad into $(PRED).vcc

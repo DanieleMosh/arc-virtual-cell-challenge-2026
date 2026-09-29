@@ -9,6 +9,8 @@ target (another context perturbed it), that measured response is used instead of
 (`residual`: without its source context's mean response). Genes off the model's axis, and
 targets the run cannot featurise, keep the generic response.
 
+`power` reshapes the response's magnitudes before scaling (`vcc26.counts.sharpen`).
+
 `run.toml` names the model (`mlp` by default, `rgat`). A graph model needs the context before
 its first block — `enter(context, controls)` encodes the gene graph once per context — and
 `blocks` calls it when present.
@@ -55,6 +57,7 @@ class Predictor:
         seed: int = 0,
         device: str | None = None,
         residual: bool = False,
+        power: float = 1.0,
     ):
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -76,7 +79,7 @@ class Predictor:
         self.responses = Measured(measured, residual) if measured is not None else None
         self.known = self.responses.targets if self.responses is not None else set()
 
-        self.genes, self.scale = genes, scale
+        self.genes, self.scale, self.power = genes, scale, power
         self.cols = gene_columns(self.model_genes, genes)
         self.present = self.cols >= 0
         self.model_index = {g: i for i, g in enumerate(self.model_genes)}
@@ -122,7 +125,7 @@ class Predictor:
         lfc[self.cols[self.present]] = response[self.present]
         if gene_idx is not None:
             lfc[gene_idx] = 0.0
-        out = resample(x, rates(lfc, self.scale), self.rng)
+        out = resample(x, rates(lfc, self.scale, power=self.power), self.rng)
         if gene_idx is None:
             return out
         knockdown = np.ones(len(self.genes))

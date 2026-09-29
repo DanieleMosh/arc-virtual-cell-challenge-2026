@@ -16,9 +16,31 @@ MAX_ABS_LFC = 3.0  # |natural-log fold change| a prediction may ask for (x20)
 UNCHANGED = 1e-9  # |rate - 1| below this leaves a gene's counts untouched
 
 
-def rates(lfc: np.ndarray, scale: float = 1.0, max_abs: float = MAX_ABS_LFC) -> np.ndarray:
-    """Natural-log fold changes per gene -> multiplicative rate factors."""
-    return np.exp(np.clip(scale * np.asarray(lfc, dtype=np.float64), -max_abs, max_abs))
+def sharpen(lfc: np.ndarray, power: float) -> np.ndarray:
+    """Reshape fold-change magnitudes by `power`, keeping each gene's sign, the ranking and
+    the mean magnitude.
+
+    `scale` multiplies every gene by the same factor, so it trades the rank metrics against
+    `nmae`: raising it sharpens the top of the profile but inflates every magnitude. This
+    raises |lfc| to a power and renormalises to the original mean |lfc|, which concentrates
+    the response in the genes that already moved most without changing their order or the
+    overall size of the response. `power=1` is the identity.
+    """
+    lfc = np.asarray(lfc, dtype=np.float64)
+    if power == 1.0:
+        return lfc
+    size = np.abs(lfc)
+    out = size**power
+    mean = out.mean()
+    return np.sign(lfc) * out * (size.mean() / mean if mean > 0 else 1.0)
+
+
+def rates(
+    lfc: np.ndarray, scale: float = 1.0, max_abs: float = MAX_ABS_LFC, power: float = 1.0
+) -> np.ndarray:
+    """Natural-log fold changes per gene -> multiplicative rate factors (see `sharpen`)."""
+    lfc = sharpen(np.asarray(lfc, dtype=np.float64), power)
+    return np.exp(np.clip(scale * lfc, -max_abs, max_abs))
 
 
 def dispersion(x: np.ndarray) -> np.ndarray:
