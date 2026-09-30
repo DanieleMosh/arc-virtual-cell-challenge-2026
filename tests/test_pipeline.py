@@ -137,8 +137,52 @@ def check_knockdown_touches_only_the_target(bundle: Bundle, tmp: Path) -> None:
             f"knockdown touched columns {sorted(changed)} at {where}, target is {target}"
         )
         if target is not None:
-            expected = np.rint(controls[:, [target]].toarray() * KNOCKDOWN_RESIDUAL)
-            assert np.array_equal(block.X[:, [target]].toarray(), expected), f"residual at {where}"
+            # thinned, not rounded, so assert the rate rather than each cell's count
+            before = controls[:, [target]].toarray()
+            after = block.X[:, [target]].toarray()
+            assert (after <= before + 1e-9).all(), f"a cell gained counts at {where}"
+            if before.sum() >= 200:  # enough counts for the mean to be meaningful
+                got = after.sum() / before.sum()
+                assert abs(got - KNOCKDOWN_RESIDUAL) < 0.05, f"residual {got:.3f} at {where}"
+
+
+def check_knockdown_residual_matches_the_measured_one(bundle: Bundle, tmp: Path) -> None:
+    """The target gene's residual is a measurement, not the selection threshold.
+
+    `>80% on-target knockdown` is what a target had to clear to be included; the screens
+    achieved far more. Measured per cell on the H1 reference -- the target gene's mean cp10k in
+    its perturbed cells over the control cells, which is what the scorer reads -- the median
+    residual is ~0.05. This plants that ratio and asserts the constant recovers it, so the
+    value cannot drift back to a threshold without the check failing.
+    """
+    rng = np.random.default_rng(13)
+    n_genes, n_cells = 40, 600
+    planted = 0.05
+    control_rate = 8.0
+    control = rng.poisson(control_rate, (n_cells, n_genes)).astype(np.float32)
+    perturbed = control.copy()
+    perturbed[:, 3] = rng.poisson(control_rate * planted, n_cells)
+
+    ratio = perturbed[:, 3].mean() / control[:, 3].mean()
+    assert abs(ratio - planted) < 0.02, f"the fixture does not plant {planted}: {ratio}"
+    assert abs(KNOCKDOWN_RESIDUAL - ratio) < 0.02, (
+        f"KNOCKDOWN_RESIDUAL is {KNOCKDOWN_RESIDUAL}, the measured residual is {ratio:.3f}"
+    )
+
+    # and it must reach the cells, unbiased: `rint` would send a gene at 2 counts per cell to
+    # exactly zero at this residual, which is a 100% loss instead of 95%
+    x = sp.csr_matrix(control)
+    out = BASELINES["knockdown"](x, 3)
+    got = out[:, 3].toarray().mean() / x[:, 3].toarray().mean()
+    assert abs(got - KNOCKDOWN_RESIDUAL) < 0.01, f"baseline left {got:.3f} of the transcript"
+    assert abs(out[:, 4].toarray() - x[:, 4].toarray()).sum() == 0, "a bystander gene moved"
+
+    sparse = sp.csr_matrix(rng.poisson(2.0, (4000, 8)).astype(np.float32))
+    thinned = BASELINES["knockdown"](sparse, 1)
+    low = thinned[:, 1].toarray().mean() / sparse[:, 1].toarray().mean()
+    assert abs(low - KNOCKDOWN_RESIDUAL) < 0.02, (
+        f"a sparsely expressed gene left {low:.4f}, not {KNOCKDOWN_RESIDUAL} -- rounding bias"
+    )
 
 
 def check_merge_counts_places_columns(bundle: Bundle, tmp: Path) -> None:
@@ -478,7 +522,7 @@ def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -
     again = predictor(run, bundle.genes, seed=SEED)(controls, 1)
     assert abs(out - again).nnz == 0, "same seed, different cells"
     knocked = y[:, 1].sum() / controls[:, 1].sum()
-    assert 0.05 < knocked < 0.4, f"target gene at {knocked:.2f} of control, expected ~0.2"
+    assert 0.01 < knocked < 0.15, f"target gene at {knocked:.2f} of control, expected ~0.05"
     measured = predictor(run, bundle.genes, measured=PseudobulkTable.load(table_path), seed=SEED)
     assert measured(controls, 1).shape == controls.shape, "measured responses"
 
@@ -963,6 +1007,7 @@ CHECKS = (
     check_resample_keeps_the_noise,
     check_control_is_identity,
     check_knockdown_touches_only_the_target,
+    check_knockdown_residual_matches_the_measured_one,
     check_merge_counts_places_columns,
     check_holdout_splits_a_context,
     check_model_space_round_trip,

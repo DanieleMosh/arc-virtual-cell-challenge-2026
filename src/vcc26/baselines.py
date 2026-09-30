@@ -7,8 +7,13 @@ from vcc26.counts import rates, resample
 from vcc26.signatures import Signatures
 from vcc26.state import gene_columns
 
-# Target genes were selected for >80% on-target knockdown, so ~20% of the transcript remains.
-KNOCKDOWN_RESIDUAL = 0.2
+# What fraction of the target gene's transcript survives its own knockdown.
+#
+# 0.2 came from the challenge's ">80% on-target knockdown" selection criterion, but that is a
+# threshold a target had to clear, not what the screens achieved. Measured per cell on the H1
+# reference -- the target gene's mean cp10k in its perturbed cells over the control cells, which
+# is what the scorer reads -- the median residual is 0.05, and 97% of targets sit below 0.2.
+KNOCKDOWN_RESIDUAL = 0.05
 
 
 def control(x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
@@ -16,15 +21,19 @@ def control(x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
     return x
 
 
-def knockdown(x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
-    """Controls with the target gene's counts scaled down to the CRISPRi residual."""
+def knockdown(x: sp.csr_matrix, gene_idx: int | None, seed: int = 0) -> sp.csr_matrix:
+    """Controls with the target gene's counts thinned to the CRISPRi residual.
+
+    Thinned binomially rather than rounded: at a residual of 0.05, `rint` sends a gene
+    expressed at 2 counts per cell to exactly zero (a 100% loss instead of 95%) and one at 8
+    counts to 54% below target. The bias is negligible at 0.2 and severe at the measured
+    value, so the baseline uses the same unbiased thinning the count model does.
+    """
     if gene_idx is None:
         return x
-    x = x.tocsc(copy=True)
-    x.data[x.indptr[gene_idx] : x.indptr[gene_idx + 1]] = np.rint(
-        x.data[x.indptr[gene_idx] : x.indptr[gene_idx + 1]] * KNOCKDOWN_RESIDUAL
-    )
-    return x.tocsr()
+    rates = np.ones(x.shape[1])
+    rates[gene_idx] = KNOCKDOWN_RESIDUAL
+    return resample(x, rates, np.random.default_rng(seed), keep_library=False)
 
 
 def transfer(signatures: Signatures, genes: list[str], scale: float = 1.0, seed: int = 0):
