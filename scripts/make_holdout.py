@@ -24,6 +24,12 @@ def main() -> None:
     parser.add_argument("--min-cells", type=int, default=HoldoutSpec.min_cells)
     parser.add_argument("--n-controls", type=int, default=HoldoutSpec.n_controls)
     parser.add_argument("--seed", type=int, default=HoldoutSpec.seed)
+    parser.add_argument(
+        "--umi-per-cell",
+        type=int,
+        default=HoldoutSpec.umi_per_cell,
+        help="thin to this median library size (the round's cells are ~20100; 0 = keep)",
+    )
     args = parser.parse_args()
 
     spec = HoldoutSpec(args.n_targets, args.n_cells, args.min_cells, args.n_controls, args.seed)

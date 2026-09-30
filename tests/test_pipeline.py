@@ -31,7 +31,7 @@ from vcc26.evaluate import (
 from vcc26.features import response_signatures, table_features
 from vcc26.gnn import DeltaRGAT
 from vcc26.graph import Graph, concat, edges, knn_edges, string_edges
-from vcc26.holdout import HoldoutSpec, build
+from vcc26.holdout import HoldoutSpec, build, thin_to_depth
 from vcc26.model import DeltaMLP, masked_pearson
 from vcc26.predict import blocks, write_prediction
 from vcc26.predictor import predictor
@@ -494,6 +494,39 @@ def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -
     assert abs(silent(controls, None) - controls).nnz == 0, "a target off the axis moved cells"
 
 
+def check_holdout_can_match_the_round_depth(bundle: Bundle, tmp: Path) -> None:
+    """A holdout must be able to carry the round's library size, not the support set's.
+
+    The round's cells sit near 20.1k UMI and the support set's near 54.6k, and a Wilcoxon DE
+    test's power depends on depth, so tuning the response scale on undepleted cells tunes it
+    for cells we are not scored on. Thinning must keep counts integral, preserve the relative
+    depth of cells, and leave a bundle that is already shallow untouched.
+    """
+    rng = np.random.default_rng(7)
+    x = synthetic_controls(rng, 400, 300)
+    depth = np.asarray(x.sum(1)).ravel()
+    target = float(np.median(depth)) / 3
+
+    out = thin_to_depth(x, target, np.random.default_rng(0))
+    got = np.asarray(out.sum(1)).ravel()
+    assert abs(np.median(got) / target - 1) < 0.1, f"median {np.median(got)} != {target}"
+    assert np.array_equal(out.data, np.rint(out.data)), "thinning left fractional counts"
+    assert (out.data > 0).all(), "explicit zeros were not dropped"
+    assert (got <= depth + 1e-9).all(), "a cell gained counts"
+    # deep cells must stay the deep ones: thinning is a scaling, not a reshuffle
+    assert np.corrcoef(depth, got)[0, 1] > 0.9, "thinning destroyed the depth ordering"
+    same = thin_to_depth(x, target, np.random.default_rng(0))
+    assert abs(out - same).nnz == 0, "same seed, different result"
+
+    # asking for a depth the data does not have is a no-op, not an upsample
+    assert thin_to_depth(x, 10 * float(np.median(depth)), rng) is x, "a deeper target thinned"
+    assert thin_to_depth(x, 0, rng) is x, "0 should keep the source depth"
+
+    # and it reaches the bundle builder
+    assert HoldoutSpec().umi_per_cell == 0, "thinning is not off by default"
+    assert HoldoutSpec(umi_per_cell=20_100).umi_per_cell == 20_100, "spec does not carry it"
+
+
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
     """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
     # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
@@ -942,6 +975,7 @@ CHECKS = (
     check_response_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
+    check_holdout_can_match_the_round_depth,
     check_review_recovers_the_scale_and_pairs_targets,
     check_graph_builds_typed_relations,
     check_rgat_reads_responses_off_the_graph,
