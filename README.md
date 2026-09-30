@@ -31,6 +31,14 @@ make data                      # download + unpack controls into data/
 make verify                    # sanity-check the bundle
 ```
 
+## Start here
+
+New to the problem, or to single-cell data? **[`notebooks/01-the-data-and-the-task.ipynb`](notebooks/01-the-data-and-the-task.ipynb)**
+walks from the files Arc ships to the tensor a model consumes and the file it must produce —
+no model is trained or called. It renders on GitHub with its figures; to run it yourself,
+`make data` (the round's controls) and `make replogle` (a published screen, for the response
+sections), then `make notebook`.
+
 ## Data
 
 `make data` downloads the validation bundle (`controls.zip`, ~630 MB) into

@@ -24,6 +24,11 @@ train = [
 gnn = [
     "torch-geometric>=2.8",  # RGATConv; pure-python wheel, no torch-scatter
 ]
+notebook = [  # the introductory notebook (notebooks/), not needed to train or submit
+    "jupyterlab>=4.2",
+    "ipykernel>=6.29",
+    "seaborn>=0.13",  # clustermaps over the 300 targets; everything else is matplotlib
+]
 
 [dependency-groups]
 dev = [
