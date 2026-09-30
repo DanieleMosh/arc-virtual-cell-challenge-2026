@@ -327,7 +327,7 @@ with genes dropped and added, and a panel mixing measured, unmeasured and off-ax
 ```sh
 make data ROUND=final           # -> data/final/
 make verify ROUND=final         # against its own manifest.json; fails if it is the validation panel
-make predict ROUND=final BASELINE=mlp MODEL_DIR=<run> MEASURED=<table> SCALE=3  # the entry's run + table
+make predict ROUND=final BASELINE=mlp MODEL_DIR=<run> MEASURED=<table> SCALE=4  # the entry's run + table
 make prep ROUND=final BASELINE=mlp   # tells vcc prep the round's contexts and gene count
 make submit ROUND=final BASELINE=mlp
 ```
