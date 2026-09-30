@@ -21,6 +21,7 @@ from vcc26.bundle import Bundle
 from vcc26.counts import resample
 from vcc26.data import PseudobulkDataModule
 from vcc26.evaluate import (
+    Measured,
     fold_of,
     folds,
     predict_generic,
@@ -571,6 +572,51 @@ def check_holdout_can_match_the_round_depth(bundle: Bundle, tmp: Path) -> None:
     assert HoldoutSpec(umi_per_cell=20_100).umi_per_cell == 20_100, "spec does not carry it"
 
 
+def check_measured_mean_shrinks_genes_the_sources_contradict(bundle: Bundle, tmp: Path) -> None:
+    """Three screens of one knockdown: a gene they agree on survives, one they contradict does not.
+
+    Keeping the largest fold changes made every metric worse, because a noisy pseudobulk's
+    extremes are noise. Agreement between independent measurements is the axis that can
+    separate weak-but-coherent signal from large-but-incoherent noise; `coherence` shrinks
+    each gene by it, leaves single-source targets alone, and is off by default.
+    """
+    genes = bundle.genes
+    n = len(genes)
+    ctrl = np.full(n, 4.0, dtype=np.float32)
+    # counts per 10k chosen so `lfc()` gives +1 / -1 (control 4, EPS 1: 5*e-1 and 5/e-1)
+    up, down = 5 * np.e - 1, 5 / np.e - 1
+    rows = np.full((3, n), 4.0, dtype=np.float32)
+    rows[:, 0] = [up, up, up]  # agree: all +1
+    rows[:, 1] = [up, down, up]  # contradict: +1, -1, +1
+    rows[:, 2] = [up, up, 4.0]  # partial: +1, +1, 0
+    table = PseudobulkTable(
+        genes=genes,
+        contexts=["s1", "s2", "s3"],
+        target=np.array(["AAA"] * 3),
+        context=np.array([0, 1, 2]),
+        mean=rows,
+        control=np.stack([ctrl] * 3),
+        n_cells=np.array([100, 100, 100]),
+        measured=np.ones((3, n), dtype=bool),
+    )
+    plain = Measured(table).get("AAA")
+    assert abs(plain[0] - 1.0) < 1e-5 and abs(plain[1] - 1 / 3) < 1e-5, "plain mean is wrong"
+
+    shrunk = Measured(table, coherence=1.0).get("AAA")
+    assert abs(shrunk[0] - plain[0]) < 1e-6, "a gene the sources agree on was shrunk"
+    # m = 1/3, across-source var = 4/3, se2 = 4/9: w = (1/9) / (1/9 + 4/9) = 0.2, a 5x shrink
+    assert abs(shrunk[1] - 0.2 * plain[1]) < 1e-5, f"a contradicted gene kept {shrunk[1]}"
+    assert 0.5 * plain[2] < shrunk[2] < plain[2], (
+        f"partial agreement should shrink some: {shrunk[2]}"
+    )
+    assert np.allclose(shrunk[3:], plain[3:]), "an unmoved gene changed"
+    assert np.allclose(Measured(table, coherence=0.0).get("AAA"), plain), "0 is not off"
+
+    # a single-source target has no disagreement to measure: left exactly as it is
+    single = table.rows(np.array([True, False, False]))
+    assert np.allclose(Measured(single, coherence=1.0).get("AAA"), Measured(single).get("AAA"))
+
+
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
     """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
     # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
@@ -1020,6 +1066,7 @@ CHECKS = (
     check_response_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
+    check_measured_mean_shrinks_genes_the_sources_contradict,
     check_holdout_can_match_the_round_depth,
     check_review_recovers_the_scale_and_pairs_targets,
     check_graph_builds_typed_relations,

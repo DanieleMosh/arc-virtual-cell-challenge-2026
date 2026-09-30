@@ -72,15 +72,19 @@ def predict_generic(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:
 class Measured:
     """Per-target measured responses of a table: the mean fold change across its contexts.
 
+    With `coherence`, a target measured in two or more contexts has each gene's mean shrunk
+    by how well those contexts agree on it (`shrink_by_agreement`).
+
     Computed once (the fold-change table is rows x genes); `get` is then a lookup. With
     `residual`, each response has its source context's mean response removed, leaving only
     what is specific to the target — for a context whose common response is unlike the
     source's, the shared part is what would be transferred wrongly for every target.
     """
 
-    def __init__(self, train: PseudobulkTable, residual: bool = False):
+    def __init__(self, train: PseudobulkTable, residual: bool = False, coherence: float = 0.0):
         self.generic = generic(train)
         self.targets = set(train.target)
+        self.coherence = coherence
         self._lfc, self._mask, self._target = train.lfc(), train.mask(), train.target
         if residual:
             self._lfc = self._lfc - context_generic(train)[train.context]
@@ -92,8 +96,35 @@ class Measured:
         if not seen.any():
             return self.generic
         weight = self._mask[seen].astype(float)
-        mean = (self._lfc[seen] * weight).sum(0) / np.maximum(weight.sum(0), 1)
-        return np.where(weight.sum(0) > 0, mean, self.generic)
+        n = weight.sum(0)
+        mean = (self._lfc[seen] * weight).sum(0) / np.maximum(n, 1)
+        if self.coherence > 0:
+            mean = shrink_by_agreement(self._lfc[seen], weight, mean, self.coherence)
+        return np.where(n > 0, mean, self.generic)
+
+
+def shrink_by_agreement(
+    rows: np.ndarray, weight: np.ndarray, mean: np.ndarray, strength: float
+) -> np.ndarray:
+    """Per gene, shrink the mean of several measurements toward 0 by how much they disagree.
+
+    A transferred response is weak-but-coherent signal under large-but-incoherent noise, and
+    magnitude cannot tell the two apart (keeping only the largest fold changes made every
+    metric worse). Disagreement between independent measurements of the same knockdown can:
+    with `m` the mean across `k >= 2` sources and `se2` the variance of that mean estimated
+    from their spread, the weight `m^2 / (m^2 + strength * se2)` keeps a gene the sources
+    agree on and sends one they contradict toward 0. `strength` 1 is the standard
+    inverse-variance form; genes measured by a single source are left as they are.
+    """
+    n = weight.sum(0)
+    two = n >= 2
+    if not two.any():
+        return mean
+    dev = (rows - mean[None, :]) * weight
+    var = (dev**2).sum(0) / np.maximum(n - 1, 1)  # unbiased across-source variance
+    se2 = var / np.maximum(n, 1)
+    w = mean**2 / np.maximum(mean**2 + strength * se2, 1e-30)
+    return np.where(two, mean * w, mean)
 
 
 def predict_signature(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:

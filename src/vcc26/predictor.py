@@ -9,6 +9,9 @@ target (another context perturbed it), that measured response is used instead of
 (`residual`: without its source context's mean response). Genes off the model's axis, and
 targets the run cannot featurise, keep the generic response.
 
+`coherence` shrinks each gene of a measured response by how much its sources disagree
+(`vcc26.evaluate.shrink_by_agreement`).
+
 `run.toml` names the model (`mlp` by default, `rgat`). A graph model needs the context before
 its first block — `enter(context, controls)` encodes the gene graph once per context — and
 `blocks` calls it when present.
@@ -55,6 +58,7 @@ class Predictor:
         seed: int = 0,
         device: str | None = None,
         residual: bool = False,
+        coherence: float = 0.0,
     ):
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -73,7 +77,7 @@ class Predictor:
         self.esm = dict(zip(features["names"].astype(str), features["esm"], strict=True))
         if measured is not None and measured.genes != self.model_genes:
             raise ValueError("the measured table is not on the run's gene axis")
-        self.responses = Measured(measured, residual) if measured is not None else None
+        self.responses = Measured(measured, residual, coherence) if measured is not None else None
         self.known = self.responses.targets if self.responses is not None else set()
 
         self.genes, self.scale = genes, scale

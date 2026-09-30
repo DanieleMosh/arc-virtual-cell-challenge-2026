@@ -33,6 +33,12 @@ def main() -> None:
     parser.add_argument("--measured", type=Path, default=None, help="mlp: pseudobulk table")
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument(
+        "--coherence",
+        type=float,
+        default=0.0,
+        help="shrink each gene of a measured response by its sources' disagreement (0 = off)",
+    )
+    parser.add_argument(
         "--residual",
         action="store_true",
         help="mlp: measured responses minus their source's mean response",
@@ -66,6 +72,7 @@ def main() -> None:
             args.checkpoint,
             seed=args.seed,
             residual=args.residual,
+            coherence=args.coherence,
         )
     else:
         perturb = BASELINES[args.baseline]
