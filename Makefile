@@ -139,14 +139,16 @@ orion: ## Pseudobulk X-Atlas/Orion's two genome-wide screens into $(ORION)
 # unseen line, a genome-wide screen, mostly non-essential targets), on the round's gene axis.
 # `make orion-holdout ORION_LINE=HEK293T` -> data/holdout-hek293t; score it with MEASURED= a table
 # without that line's bulk (README *Local scoring loop*). ~55 GB streamed, ~25 min, resumable.
+# Cells are thinned to the round's median depth, ROUND_UMI (0 keeps the line's own).
 ORION_LINE ?= HEK293T
 PANEL ?= data/validation/pert_counts.csv
+ROUND_UMI ?= 20100
 ORION_HOLDOUT = $(shell echo $(ORION_LINE) | tr A-Z a-z)
 orion-holdout: ## Hold out X-Atlas/Orion's $(ORION_LINE) cells of $(PANEL)'s targets
 	uv run --extra state scripts/build_orion_cells.py $(ORION_LINE) --panel $(PANEL) \
 		--genes $(dir $(PANEL))gene_names.csv -o $(ORION)/$(ORION_LINE)_orion_cells.h5ad
 	uv run scripts/make_holdout.py $(ORION)/$(ORION_LINE)_orion_cells.h5ad \
-		-o data/holdout-$(ORION_HOLDOUT) --name $(ORION_HOLDOUT)
+		-o data/holdout-$(ORION_HOLDOUT) --name $(ORION_HOLDOUT) --umi-per-cell $(ROUND_UMI)
 
 # With the Replogle, X-Atlas and Nadig files present, the table includes them (and says how many
 # of the round's targets it then measures); without, it is the support set alone.

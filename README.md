@@ -291,7 +291,8 @@ strongly, and a recipe that sits at the baseline on the board's `fid`/`jac` scor
 there. `make orion-holdout ORION_LINE=HEK293T` (or `HCT116`) builds a holdout closer to the round:
 X-Atlas/Orion's own cells of the round's targets (`PANEL`, default the validation round's
 `pert_counts.csv`), up to 400 each, plus 18,400 of its Non-Targeting cells, on the round's genes
-that Orion measures (`scripts/build_orion_cells.py`, then `make_holdout.py`). The line's bulk
+that Orion measures (`scripts/build_orion_cells.py`, then `make_holdout.py`), thinned to the
+round's median depth (`ROUND_UMI`, 20,100 UMI per cell; 0 keeps the line's own). The line's bulk
 must then leave the measured table
 (`PseudobulkTable.load(...).exclude({'HEK293T_orion_bulk_01'})`), or its label is the input.
 
