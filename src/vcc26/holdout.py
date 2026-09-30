@@ -30,6 +30,27 @@ class HoldoutSpec:
     min_cells: int = 30
     n_controls: int = 18_400
     seed: int = 0
+    # Median UMI per cell to thin the bundle to, or 0 to keep the source's own depth. The
+    # round's cells are far shallower than the support set's (about 20.1k against 54.6k), and
+    # a Wilcoxon DE test's power depends on depth, so a holdout left at the source's depth
+    # tunes the response scale for cells we are not scored on.
+    umi_per_cell: int = 0
+
+
+def thin_to_depth(x: sp.csr_matrix, target: float, rng: np.random.Generator) -> sp.csr_matrix:
+    """Binomially thin counts so the median library size is about `target`.
+
+    Each count survives with probability `target / median depth`, which is how a shallower
+    sequencing run of the same cells would have looked; deeper targets are a no-op.
+    """
+    depth = np.asarray(x.sum(1)).ravel()
+    median = float(np.median(depth)) if len(depth) else 0.0
+    if target <= 0 or median <= target:
+        return x
+    out = sp.csr_matrix(x, copy=True)
+    out.data = rng.binomial(out.data.astype(np.int64), target / median).astype(x.dtype)
+    out.eliminate_zeros()
+    return out
 
 
 def to_counts(x: sp.spmatrix | np.ndarray) -> sp.csr_matrix:
@@ -71,8 +92,11 @@ def build(source: Path, out: Path, name: str, spec: HoldoutSpec | None = None) -
 
     rows = np.sort(np.concatenate([control_rows, *perturbed.values()]))
     cells = adata[rows].to_memory()
+    counts = to_counts(cells.X)
+    if spec.umi_per_cell:
+        counts = thin_to_depth(counts, spec.umi_per_cell, np.random.default_rng(spec.seed))
     cells = ad.AnnData(
-        X=to_counts(cells.X),
+        X=counts,
         obs=pd.DataFrame(
             {PERT_COL: cells.obs[PERT_COL].astype(str).to_numpy()}, index=cells.obs_names
         ),
