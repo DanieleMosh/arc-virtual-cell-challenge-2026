@@ -55,6 +55,7 @@ class Predictor:
         seed: int = 0,
         device: str | None = None,
         residual: bool = False,
+        top_k: int = 0,
     ):
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -76,7 +77,7 @@ class Predictor:
         self.responses = Measured(measured, residual) if measured is not None else None
         self.known = self.responses.targets if self.responses is not None else set()
 
-        self.genes, self.scale = genes, scale
+        self.genes, self.scale, self.top_k = genes, scale, top_k
         self.cols = gene_columns(self.model_genes, genes)
         self.present = self.cols >= 0
         self.model_index = {g: i for i, g in enumerate(self.model_genes)}
@@ -122,12 +123,32 @@ class Predictor:
         lfc[self.cols[self.present]] = response[self.present]
         if gene_idx is not None:
             lfc[gene_idx] = 0.0
+        if self.top_k:
+            lfc = sparsify(lfc, self.top_k)
         out = resample(x, rates(lfc, self.scale), self.rng)
         if gene_idx is None:
             return out
         knockdown = np.ones(len(self.genes))
         knockdown[gene_idx] = KNOCKDOWN_RESIDUAL
         return resample(out, knockdown, self.rng, keep_library=False)
+
+
+def sparsify(lfc: np.ndarray, k: int) -> np.ndarray:
+    """Keep the `k` largest |fold changes|; every other gene stays at its control expression.
+
+    A true knockdown response is sparse: on the H1 reference the 100 genes furthest from
+    control carry 74% of the squared distance and the top 300 carry 84%. A transferred
+    response is not -- its top 300 genes hold 10% of its |lfc| mass and the other 90% is
+    spread over 17,000 genes the truth barely moves. Every one of those is error the
+    expression metric charges for, a false DE call, and a noise dimension in the cosine.
+    Leaving them at control keeps the signal and drops the noise.
+    """
+    if k <= 0 or k >= len(lfc):
+        return lfc
+    out = np.zeros_like(lfc)
+    keep = np.argpartition(-np.abs(lfc), k)[:k]
+    out[keep] = lfc[keep]
+    return out
 
 
 def predictor(run_dir: Path | str, genes: list[str], *args, **kwargs) -> Predictor:

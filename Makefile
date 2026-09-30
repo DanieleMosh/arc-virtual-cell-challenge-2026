@@ -20,10 +20,12 @@ CKPT ?= final.ckpt
 MEASURED ?=
 # mlp: RESIDUAL=1 transfers measured responses without their source's mean response
 RESIDUAL ?=
+# keep only the k largest |lfc| of each response, the rest at control (0 = all)
+TOP_K ?= 0
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
            $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
-           $(if $(strip $(RESIDUAL)),--residual)
+           $(if $(strip $(RESIDUAL)),--residual) --top-k $(TOP_K)
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it

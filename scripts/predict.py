@@ -33,6 +33,9 @@ def main() -> None:
     parser.add_argument("--measured", type=Path, default=None, help="mlp: pseudobulk table")
     parser.add_argument("--scale", type=float, default=1.0)
     parser.add_argument(
+        "--top-k", type=int, default=0, help="keep only the k largest |lfc| per response (0 = all)"
+    )
+    parser.add_argument(
         "--residual",
         action="store_true",
         help="mlp: measured responses minus their source's mean response",
@@ -66,6 +69,7 @@ def main() -> None:
             args.checkpoint,
             seed=args.seed,
             residual=args.residual,
+            top_k=args.top_k,
         )
     else:
         perturb = BASELINES[args.baseline]
