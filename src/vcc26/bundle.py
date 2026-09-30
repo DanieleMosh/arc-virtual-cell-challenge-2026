@@ -26,6 +26,14 @@ class Bundle:
         contexts = [p.stem.removeprefix("context_") for p in sorted(root.glob("context_*.h5ad"))]
         return cls(root, genes, perts, contexts)
 
+    def prep_args(self) -> list[str]:
+        """This round's contexts and gene count, as `vcc prep` must be told them.
+
+        Its defaults are the validation round's (A,B,C; 18,533 genes), and it rejects any other
+        context label outright — the final round's D,E,F included.
+        """
+        return ["--contexts", ",".join(self.contexts), "--expected-gene-dim", str(len(self.genes))]
+
     def load_controls(self, context: str) -> ad.AnnData:
         adata = ad.read_h5ad(self.root / f"context_{context}.h5ad")
         if list(adata.var_names) != self.genes:

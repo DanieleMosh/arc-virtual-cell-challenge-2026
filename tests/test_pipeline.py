@@ -122,6 +122,15 @@ def check_control_is_identity(bundle: Bundle, tmp: Path) -> None:
         assert (block.obs["context"] == task.context).all(), f"obs context at {where}"
 
 
+def check_prep_is_told_the_rounds_contexts(bundle: Bundle, tmp: Path) -> None:
+    """`vcc prep` hears the contexts and gene count the prediction carries, not validation's."""
+    pred = predict(bundle, "control", tmp)
+    args = bundle.prep_args()
+    contexts = args[args.index("--contexts") + 1].split(",")
+    assert contexts == list(dict.fromkeys(pred.obs["context"])), f"prep told {contexts}"
+    assert int(args[args.index("--expected-gene-dim") + 1]) == pred.n_vars, "gene dimension"
+
+
 def check_knockdown_touches_only_the_target(bundle: Bundle, tmp: Path) -> None:
     """Knockdown must change the target gene's column and nothing else."""
     sets = SampledSets(bundle, seed=SEED)
@@ -1006,6 +1015,7 @@ def check_resample_keeps_the_noise(bundle: Bundle, tmp: Path) -> None:
 CHECKS = (
     check_resample_keeps_the_noise,
     check_control_is_identity,
+    check_prep_is_told_the_rounds_contexts,
     check_knockdown_touches_only_the_target,
     check_knockdown_residual_matches_the_measured_one,
     check_merge_counts_places_columns,
