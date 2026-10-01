@@ -1,4 +1,4 @@
-.PHONY: setup data verify predict prep submit state-model support-set train plot holdout signatures pseudobulk replogle relations graph score review test lint fmt
+.PHONY: setup data verify predict prep submit state-model support-set train plot holdout signatures calibration pseudobulk replogle relations graph score review test lint fmt
 
 # validation | final | holdout-<context> (see `make holdout`)
 ROUND ?= validation
@@ -20,10 +20,14 @@ CKPT ?= final.ckpt
 MEASURED ?=
 # mlp: RESIDUAL=1 transfers measured responses without their source's mean response
 RESIDUAL ?=
+# mlp: an expression curve (see `make calibration`) weighting each gene's fold change by its
+# expression decile in the destination's controls
+CALIBRATION ?=
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
            $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
-           $(if $(strip $(RESIDUAL)),--residual)
+           $(if $(strip $(RESIDUAL)),--residual) \
+           $(if $(strip $(CALIBRATION)),--calibration $(strip $(CALIBRATION)))
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it
@@ -107,6 +111,13 @@ signatures: ## Build $(SUPPORT_SET) perturbation signatures into models/signatur
 		$(addsuffix .h5,$(addprefix $(SUPPORT_SET)/,$(filter-out $(EXCLUDE),$(SUPPORT_CONTEXTS)))) \
 		$(if $(UNSEEN),--drop-targets data/holdout-$(EXCLUDE)/pert_counts.csv) \
 		-o models/signatures/$(if $(EXCLUDE),not-$(EXCLUDE)$(if $(UNSEEN),-unseen),all).npz
+
+# Expression-calibration curve for measured transfer, from every context of $(PSEUDOBULK), or all
+# but the one being scored (`make calibration EXCLUDE=hepg2` -> models/calibration/not-hepg2.npz).
+calibration: ## Fit the transfer-slope-by-expression-decile curve of $(PSEUDOBULK) into models/calibration/
+	uv run scripts/fit_calibration.py --table $(PSEUDOBULK) \
+		$(if $(EXCLUDE),--exclude $(EXCLUDE)) \
+		-o models/calibration/$(if $(EXCLUDE),not-$(EXCLUDE),all).npz
 
 # Replogle et al. 2022 published pseudobulks (CC BY 4.0, doi:10.25452/figshare.plus.20029387):
 # the genome-scale K562 screen, the RPE1 and the K562 essential-gene screens, ~550 MB together.

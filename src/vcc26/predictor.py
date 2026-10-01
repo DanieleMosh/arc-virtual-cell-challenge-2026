@@ -8,6 +8,8 @@ residual (the models do not learn it — the loss masks it out). Where `measured
 target (another context perturbed it), that measured response is used instead of the model's
 (`residual`: without its source context's mean response). Genes off the model's axis, and
 targets the run cannot featurise, keep the generic response.
+With `calibration`, each gene's fold change is weighted by the destination's expression
+decile (`vcc26.calibrate`), from the context's own controls in `enter`.
 
 `run.toml` names the model (`mlp` by default, `rgat`). A graph model needs the context before
 its first block — `enter(context, controls)` encodes the gene graph once per context — and
@@ -22,10 +24,11 @@ import scipy.sparse as sp
 import torch
 
 from vcc26.baselines import KNOCKDOWN_RESIDUAL
+from vcc26.calibrate import Calibration
 from vcc26.counts import rates, resample
 from vcc26.evaluate import Measured
 from vcc26.model import DeltaMLP
-from vcc26.pseudobulk import TARGET_SUM, PseudobulkTable
+from vcc26.pseudobulk import TARGET_SUM, PseudobulkTable, cp10k
 from vcc26.state import gene_columns
 
 
@@ -55,6 +58,7 @@ class Predictor:
         seed: int = 0,
         device: str | None = None,
         residual: bool = False,
+        calibration: Path | str | None = None,
     ):
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -82,12 +86,19 @@ class Predictor:
         self.model_index = {g: i for i, g in enumerate(self.model_genes)}
         self.rng = np.random.default_rng(seed)
         self.nodes = self.expr = None  # a graph model's context encoding
+        self.calibration = Calibration.load(calibration) if calibration is not None else None
+        self.gene_weight: np.ndarray | None = None  # [bundle genes], set per context by `enter`
 
     def enter(self, context: str, controls: sp.csr_matrix) -> None:
-        """Encode the context for a graph model: its control expression on the model's genes."""
+        """Take the context's controls: the calibration's gene weights, and for a graph model its
+        encoding of the control expression on the model's genes."""
+        pseudobulk = np.asarray(controls.sum(0)).ravel()
+        if self.calibration is not None:
+            on_axis = np.zeros(len(self.genes), dtype=bool)
+            on_axis[self.cols[self.present]] = True
+            self.gene_weight = self.calibration.weights(cp10k(pseudobulk), on_axis)
         if not hasattr(self.model, "encode"):
             return
-        pseudobulk = np.asarray(controls.sum(0)).ravel()
         expr = np.zeros(len(self.model_genes), dtype=np.float32)
         expr[self.present] = pseudobulk[self.cols[self.present]] / max(pseudobulk.sum(), 1.0) * 1e4
         self.expr = torch.from_numpy(np.log1p(expr)).to(self.device)
@@ -113,7 +124,8 @@ class Predictor:
                 out = self.model(batch)
         return self.generic + out[0].cpu().numpy()
 
-    def __call__(self, x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
+    def lfc(self, x: sp.csr_matrix, gene_idx: int | None) -> np.ndarray:
+        """Natural-log fold change per bundle gene for a block, calibration weights applied."""
         target = self.genes[gene_idx] if gene_idx is not None else None
         total = max(float(x.sum()), 1.0)
         on_target = float(x[:, gene_idx].sum()) if gene_idx is not None else 0.0
@@ -122,7 +134,14 @@ class Predictor:
         lfc[self.cols[self.present]] = response[self.present]
         if gene_idx is not None:
             lfc[gene_idx] = 0.0
-        out = resample(x, rates(lfc, self.scale), self.rng)
+        if self.gene_weight is not None:
+            lfc = lfc * self.gene_weight
+        elif self.calibration is not None:
+            raise RuntimeError("calibration needs enter(context, controls) before the first block")
+        return lfc
+
+    def __call__(self, x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
+        out = resample(x, rates(self.lfc(x, gene_idx), self.scale), self.rng)
         if gene_idx is None:
             return out
         knockdown = np.ones(len(self.genes))

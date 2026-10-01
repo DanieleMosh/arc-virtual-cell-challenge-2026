@@ -18,6 +18,7 @@ from scipy.stats import false_discovery_control, mannwhitneyu
 
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL, transfer
 from vcc26.bundle import Bundle
+from vcc26.calibrate import Calibration, expression_bins, expression_curve, gene_weights
 from vcc26.counts import resample
 from vcc26.data import PseudobulkDataModule
 from vcc26.evaluate import (
@@ -39,6 +40,7 @@ from vcc26.pseudobulk import (
     Pseudobulk,
     PseudobulkTable,
     agreement,
+    cp10k,
     from_h5,
     from_replogle_bulk,
     from_singlecell,
@@ -580,6 +582,123 @@ def check_holdout_can_match_the_round_depth(bundle: Bundle, tmp: Path) -> None:
     assert HoldoutSpec(umi_per_cell=20_100).umi_per_cell == 20_100, "spec does not carry it"
 
 
+def check_expression_curve_recovers_a_planted_slope(bundle: Bundle, tmp: Path) -> None:
+    """The curve is the transfer slope per expression decile of the destination, shape only.
+
+    Two source contexts share a residual; the destination's residual is that residual times a
+    factor that is a known function of the gene's expression decile there. One source has half
+    its genes unmeasured with garbage behind the mask, which must not reach the fit.
+    """
+    rng = np.random.default_rng(21)
+    n, n_t = 300, 40
+    genes = [f"G{i}" for i in range(n)]
+    targets = [f"T{i}" for i in range(n_t)]
+    r = rng.normal(0, 0.2, (n_t, n))
+
+    def part(ctx, control, lfc, measured):
+        mean = (control[None, :] + 1) * np.exp(lfc) - 1  # so that table.lfc() is exactly lfc
+        return Pseudobulk(ctx, genes, targets, mean, np.full(n_t, 60), control, measured)
+
+    c_a = rng.uniform(50, 500, n)
+    p_a = part("ctxA", c_a, rng.normal(0, 0.1, n)[None, :] + r, np.ones(n, bool))
+    c_c = rng.uniform(50, 500, n)
+    m_c = np.ones(n, bool)
+    m_c[150:] = False
+    p_c = part("ctxC", c_c, rng.normal(0, 0.1, n)[None, :] + r, m_c)
+    p_c.mean[:, 150:] = (c_c[None, 150:] + 1) * 3  # garbage where unmeasured
+    c_b = np.exp(rng.uniform(np.log(20), np.log(5000), n))
+    c_b[rng.choice(n, 30, replace=False)] = 0.0
+    bins = expression_bins(c_b, np.ones(n, bool))
+    factor = bins / 4.5
+    g_b = rng.normal(0, 0.1, n)
+    g_b[c_b == 0] = 0.0
+    p_b = part("ctxB", c_b, g_b[None, :] + factor[None, :] * r, np.ones(n, bool))
+    table = PseudobulkTable.concat([p_a, p_b, p_c])
+
+    curve = expression_curve(table, ["ctxB"])
+    want = np.arange(10) / 4.5
+    assert np.allclose(curve, want, atol=0.05), f"curve {np.round(curve, 2)}"
+    assert abs(curve.mean() - 1) < 1e-6, "not normalised to mean 1"
+    assert np.all(np.diff(curve) >= -1e-6), "not monotone"
+    assert np.allclose(expression_curve(table.exclude({"ctxC"}), ["ctxB"]), want, atol=0.05), (
+        "the masked context changed the fit"
+    )
+    Calibration(curve, ["ctxB"]).save(tmp / "cal.npz")
+    loaded = Calibration.load(tmp / "cal.npz")
+    assert np.allclose(loaded.curve, curve) and loaded.destinations == ["ctxB"], "round trip"
+
+
+def check_gene_weights_follow_the_expression_decile(bundle: Bundle, tmp: Path) -> None:
+    """A gene's weight is the curve at its expression decile; unexpressed genes take the lowest."""
+    rng = np.random.default_rng(22)
+    curve = np.linspace(0.2, 1.8, 10)
+    control = rng.lognormal(3, 1.5, 500)
+    control[:50] = 0.0
+    measured = np.ones(500, bool)
+    w = gene_weights(curve, control, measured)
+    assert np.allclose(w[:50], curve[0]), "an unexpressed gene did not take the lowest weight"
+    order = np.argsort(control[50:])
+    assert np.all(np.diff(w[50:][order]) >= 0), "weights are not monotone in expression"
+    assert abs(w[50:].mean() - 1) < 0.05, f"mean weight {w[50:].mean()}"
+    # an unmeasured gene does not move the deciles of the measured ones
+    control2 = control.copy()
+    control2[-10:] = 1e6
+    measured2 = measured.copy()
+    measured2[-10:] = False
+    alone = gene_weights(curve, control2[:-10], measured2[:-10])
+    assert np.array_equal(gene_weights(curve, control2, measured2)[:-10], alone), (
+        "unmeasured genes took part in the deciles"
+    )
+
+
+def check_calibrated_predictor_scales_by_the_weights(bundle: Bundle, tmp: Path) -> None:
+    """Calibration multiplies a block's fold changes by the context's gene weights, set once by
+    `enter`; off, or with a flat curve, the predictor is byte-identical to today's."""
+    table_path, esm_path = planted_files(tmp, genes=bundle.genes)
+    data = PseudobulkDataModule(table_path, esm_path, fold=None, batch_size=32)
+    model = DeltaMLP(4, len(bundle.genes), hidden=16, rank=4, dropout=0.0)
+    fit(model, data, tmp / "runs", "cal-axis", max_steps=20)
+    run = tmp / "runs" / "cal-axis"
+    measured = PseudobulkTable.load(table_path)
+    controls = sp.csr_matrix(bundle.load_controls("A").X)
+    Calibration(np.array([0.5, 1.5]), ["x"]).save(tmp / "two.npz")  # 2 bins: 6 genes, no deciles
+    Calibration(np.ones(2), ["x"]).save(tmp / "flat.npz")
+    kw = dict(measured=measured, seed=SEED)
+
+    cal = predictor(run, bundle.genes, calibration=tmp / "two.npz", **kw)
+    try:
+        cal(controls, 1)
+        raise AssertionError("a calibrated predictor ran a block before enter()")
+    except RuntimeError:
+        pass
+    base = predictor(run, bundle.genes, **kw)
+    for p in (base, cal):
+        p.enter("A", controls)
+    assert base.gene_weight is None, "an uncalibrated predictor grew weights"
+    expected = gene_weights(
+        np.array([0.5, 1.5]), cp10k(np.asarray(controls.sum(0)).ravel()), np.ones(6, bool)
+    )
+    assert np.array_equal(cal.gene_weight, expected), "weights are not the curve at the deciles"
+    assert np.allclose(cal.lfc(controls, 1), base.lfc(controls, 1) * expected), "not proportional"
+
+    off = predictor(run, bundle.genes, **kw)(controls, 1)
+    flat = predictor(run, bundle.genes, calibration=tmp / "flat.npz", **kw)
+    flat.enter("A", controls)
+    assert abs(flat(controls, 1) - off).nnz == 0, "a flat curve changed the cells"
+    again = predictor(run, bundle.genes, **kw)(controls, 1)
+    assert abs(again - off).nnz == 0, "calibration=None is not byte-identical to before"
+    assert abs(cal(controls, 1) - off).nnz > 0, "a non-flat curve changed nothing"
+
+    # and `blocks` sets the weights for a non-graph model, context by context
+    pred = predictor(run, bundle.genes, calibration=tmp / "two.npz", **kw)
+    assert pred.gene_weight is None
+    for _ in blocks(bundle, pred, seed=SEED):
+        pass
+    assert pred.gene_weight is not None and pred.gene_weight.shape == (len(bundle.genes),), (
+        "blocks() did not enter the context for a calibrated MLP predictor"
+    )
+
+
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
     """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
     # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
@@ -1030,6 +1149,9 @@ CHECKS = (
     check_response_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
+    check_expression_curve_recovers_a_planted_slope,
+    check_gene_weights_follow_the_expression_decile,
+    check_calibrated_predictor_scales_by_the_weights,
     check_holdout_can_match_the_round_depth,
     check_review_recovers_the_scale_and_pairs_targets,
     check_graph_builds_typed_relations,

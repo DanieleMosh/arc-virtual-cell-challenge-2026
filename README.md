@@ -76,6 +76,9 @@ ships no perturbed cells.
 | `transfer` | cross-context signature transfer: each sampled cell is moved by the target's mean log-fold response across the training contexts that perturbed it (`make signatures`), or by the generic CRISPRi response for targets none did | pending |
 | `mlp` | the pseudobulk MLP (`make train MODEL=mlp`): ESM-2 features of the target -> its fold change per gene beyond the mean response, applied to the sampled cells through the count model; targets a training context perturbed can take their measured response instead (`MEASURED=`) | pending |
 
+`CALIBRATION=models/calibration/<name>.npz` (from `make calibration`) weights each gene's
+transferred fold change by its expression decile in the destination's controls.
+
 ```sh
 make predict BASELINE=control   # -> predictions/control.h5ad
 make prep BASELINE=control      # validate locally + package -> predictions/control.vcc
