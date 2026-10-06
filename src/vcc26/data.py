@@ -14,8 +14,8 @@ from vcc26.features import (
     perturbation_features,
     response_basis,
     response_features,
-    response_signatures,
     table_features,
+    target_signatures,
 )
 from vcc26.pseudobulk import PseudobulkTable
 from vcc26.sampling import SampledSets
@@ -142,7 +142,9 @@ class PseudobulkDataModule(L.LightningDataModule):
         # ... and what knocking the gene down did *in the other contexts*: one feature table
         # per context from the rows outside it (a row's own label never reaches its target's
         # node), plus one from every row for a context the table does not have.
-        basis = response_basis(response_signatures(table, fit)[1], self.response_k)
+        # The basis spans the same signatures the perturbation feature is keyed by, so a target
+        # measured off the readout axis contributes to the components it is then projected onto.
+        basis = response_basis(target_signatures(table, fit)[1], self.response_k)
         self.node_response = np.stack(
             [response_features(table, fit & (table.context != c), basis)
              for c in range(len(table.contexts))]

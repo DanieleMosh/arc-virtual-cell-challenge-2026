@@ -28,7 +28,13 @@ from vcc26.evaluate import (
     predict_signature,
     residual_pearson,
 )
-from vcc26.features import response_signatures, table_features
+from vcc26.features import (
+    perturbation_features,
+    response_basis,
+    response_signatures,
+    table_features,
+    target_signatures,
+)
 from vcc26.gnn import DeltaRGAT
 from vcc26.graph import Graph, concat, edges, knn_edges, string_edges
 from vcc26.holdout import HoldoutSpec, build, thin_to_depth
@@ -520,7 +526,10 @@ def check_perturbation_features_never_see_the_row(bundle: Bundle, tmp: Path) -> 
     # The feature must exist where it is judged: a held-out target is measured in both planted
     # contexts, so its row in one sees the other. Only targets no context perturbed get zeros.
     assert sig[held & on_axis].any(), "validation rows have no signature to learn from"
-    assert not sig[~on_axis].any(), "a target off the gene axis was given one"
+    # A target the screens measured gets a signature whether or not they read out its own gene:
+    # the feature is keyed by symbol (`target_signatures`), which covers 272 of the round's 300
+    # targets where axis keying covered 229. Only a target measured nowhere gets zeros.
+    assert sig[~on_axis].any(), "a measured target off the readout axis was given zeros"
 
     # It is the *other* context's row: the two contexts of one target disagree, and the
     # signature of a target measured in one context only is zero there.
@@ -811,6 +820,38 @@ def check_audit_blocks_a_silent_zero_prediction(bundle: Bundle, tmp: Path) -> No
         )
         == 1
     ), "an all-zero prediction passed"
+
+
+def check_a_signature_survives_a_target_off_the_readout_axis(bundle: Bundle, tmp: Path) -> None:
+    """A target a screen measured but does not read out must still get a signature.
+
+    `response_signatures` keys by the target's position on the readout axis, which a graph needs
+    because it hangs signatures on gene nodes. A *perturbation* feature has no such constraint,
+    and the distinction is worth 43 of the round's 300 targets: 272 are measured by K562 GWPS
+    while only 229 are also on its readout axis, so axis keying hands the other 43 zeros.
+    """
+    table, names, _ = planted_table(genes=bundle.genes)
+    off_axis = next(t for t in table.target if t not in set(table.genes))
+    on_axis = next(t for t in table.target if t in set(table.genes))
+    keep = np.ones(len(table), dtype=bool)
+
+    axis_keyed, _ = response_signatures(table, keep)
+    symbols, signature = target_signatures(table, keep)
+    assert off_axis in symbols, "the symbol-keyed form lost a target off the readout axis"
+    assert len(symbols) > len(axis_keyed), (
+        f"symbol keying covers no more than axis keying: {len(symbols)} vs {len(axis_keyed)}"
+    )
+    assert on_axis in symbols, "the symbol-keyed form lost a target that is on the axis"
+    own = table.genes.index(on_axis)
+    assert signature[symbols.index(on_axis), own] == 0.0, "the target's own gene was not zeroed"
+
+    # and the feature itself: non-zero for the off-axis target, zeros for one measured nowhere
+    basis = response_basis(signature, 4)
+    feat = perturbation_features(table, keep, basis, [off_axis, on_axis, "NEVER_MEASURED"])
+    assert np.any(feat[0]), f"{off_axis} is measured but got an all-zero feature"
+    assert np.any(feat[1]), f"{on_axis} got an all-zero feature"
+    assert not np.any(feat[2]), "a target measured nowhere got a signature"
+    assert feat[0, -1] > 0, "the cells-behind-the-signature column is empty for a measured target"
 
 
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
@@ -1265,6 +1306,7 @@ CHECKS = (
     check_perturbation_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
+    check_a_signature_survives_a_target_off_the_readout_axis,
     check_fallback_sends_an_unmeasured_target_to_the_generic,
     check_audit_counts_branches_and_the_gene_axis,
     check_audit_blocks_a_silent_zero_prediction,
