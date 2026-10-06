@@ -575,9 +575,28 @@ def check_holdout_can_match_the_round_depth(bundle: Bundle, tmp: Path) -> None:
     assert thin_to_depth(x, 10 * float(np.median(depth)), rng) is x, "a deeper target thinned"
     assert thin_to_depth(x, 0, rng) is x, "0 should keep the source depth"
 
-    # and it reaches the bundle builder
+    # and it reaches the bundle, through the script's flag (a flag parsed but not passed on
+    # thins nothing, silently)
     assert HoldoutSpec().umi_per_cell == 0, "thinning is not off by default"
-    assert HoldoutSpec(umi_per_cell=20_100).umi_per_cell == 20_100, "spec does not carry it"
+    labels = ["non-targeting"] * 360 + ["G0001"] * 40
+    obs = pd.DataFrame({"target_gene": labels}, index=[f"cell{i}" for i in range(len(labels))])
+    var = pd.DataFrame(index=pd.Index([f"G{i:04d}" for i in range(x.shape[1])], name="gene"))
+    ad.AnnData(X=x, obs=obs, var=var).write_h5ad(tmp / "deep.h5ad")
+    sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
+    import make_holdout
+
+    argv = sys.argv
+    sys.argv = ["make_holdout.py", str(tmp / "deep.h5ad"), "-o", str(tmp / "holdout-deep")]
+    try:
+        make_holdout.main()
+        full = np.median(np.asarray(ad.read_h5ad(tmp / "holdout-deep/real.h5ad").X.sum(1)))
+        sys.argv += ["--umi-per-cell", str(int(target))]
+        make_holdout.main()
+    finally:
+        sys.argv = argv
+    thin = np.median(np.asarray(ad.read_h5ad(tmp / "holdout-deep/real.h5ad").X.sum(1)))
+    assert np.isclose(full, np.median(depth)), "0 changed the source depth"
+    assert abs(thin / target - 1) < 0.1, f"--umi-per-cell did not reach the bundle: {thin}"
 
 
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:

@@ -1,7 +1,7 @@
 """Build a scorable bundle from a held-out support-set context.
 
 Usage: uv run scripts/make_holdout.py SUPPORT_SET/hepg2.h5 -o data/holdout-hepg2
-           [--n-targets 300] [--n-cells 400] [--n-controls 18400] [--seed 0]
+           [--n-targets 300] [--n-cells 400] [--n-controls 18400] [--seed 0] [--umi-per-cell 0]
 
 Writes `context_<name>.h5ad` (controls), `gene_names.csv`, `pert_counts.csv` — a bundle
 `make predict ROUND=holdout-<name>` consumes unchanged — plus `real.h5ad`, the reference
@@ -32,7 +32,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    spec = HoldoutSpec(args.n_targets, args.n_cells, args.min_cells, args.n_controls, args.seed)
+    spec = HoldoutSpec(
+        args.n_targets, args.n_cells, args.min_cells, args.n_controls, args.seed, args.umi_per_cell
+    )
     summary = build(args.source, args.output, args.name or args.source.stem, spec)
     print(f"{args.output}: " + ", ".join(f"{k}={v}" for k, v in summary.items()))
 
