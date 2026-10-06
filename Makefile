@@ -1,4 +1,4 @@
-.PHONY: setup data verify predict prep submit state-model support-set train plot holdout signatures pseudobulk replogle relations graph score review test lint fmt
+.PHONY: setup data verify audit predict prep submit state-model support-set train plot holdout signatures pseudobulk replogle relations graph score review test lint fmt
 
 # validation | final | holdout-<context> (see `make holdout`)
 ROUND ?= validation
@@ -20,10 +20,14 @@ CKPT ?= final.ckpt
 MEASURED ?=
 # mlp: RESIDUAL=1 transfers measured responses without their source's mean response
 RESIDUAL ?=
+# mlp: what serves a target MEASURED does not hold -- model | generic (the shared mean
+# response, which beat the model on the depth-matched holdout)
+FALLBACK ?= model
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
            $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
-           $(if $(strip $(RESIDUAL)),--residual)
+           $(if $(strip $(RESIDUAL)),--residual) \
+           $(if $(filter-out model,$(FALLBACK)),--fallback $(FALLBACK))
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it
@@ -82,6 +86,10 @@ predict: ## Build $(PRED).h5ad with the chosen BASELINE (control | knockdown | t
 	uv run scripts/predict.py $(BASELINE) --data $(DATA) -o $(PRED).h5ad \
 		--signatures $(SIGNATURES) --scale $(SCALE) $(MLP_ARGS)
 endif
+
+audit: ## Pre-flight audit of $(DATA) with the entry's run and table; non-zero exit blocks packaging
+	uv run scripts/audit_round.py --data $(DATA) --run $(MODEL_DIR) --scale $(SCALE) \
+		--fallback $(FALLBACK) $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED)))
 
 prep: ## Validate and package $(PRED).h5ad into $(PRED).vcc, with the round's contexts and gene count
 	uv run scripts/prep.py $(PRED).h5ad --data $(DATA) -o $(PRED).vcc
@@ -144,7 +152,8 @@ pseudobulk: ## Build the pseudobulk response table into $(PSEUDOBULK)
 	uv run scripts/build_pseudobulk.py \
 		$(addsuffix .h5,$(addprefix $(SUPPORT_SET)/,$(SUPPORT_CONTEXTS))) -o $(PSEUDOBULK) \
 		$(if $(BULK_FILES),--replogle $(BULK_FILES)) \
-		$(if $(SCREEN_FILES),--singlecell $(SCREEN_FILES)) --targets $(DATA)/pert_counts.csv
+		$(if $(SCREEN_FILES),--singlecell $(SCREEN_FILES)) --targets $(DATA)/pert_counts.csv \
+		$(if $(UNSEEN),--drop-targets $(DATA)/pert_counts.csv)
 
 # Gene relations for the GNN: STRING v12 human (CC BY 4.0), evidence channels as relation types,
 # plus an ESM-2 similarity kNN. `make relations` downloads ~140 MB (sha256-pinned); `make graph`
