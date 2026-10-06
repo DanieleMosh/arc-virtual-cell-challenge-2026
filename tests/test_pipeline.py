@@ -20,7 +20,10 @@ from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL, transfer
 from vcc26.bundle import Bundle
 from vcc26.counts import resample
 from vcc26.data import PseudobulkDataModule
+from vcc26.denoise import fit as denoise_fit
+from vcc26.denoise import leave_one_out, project
 from vcc26.evaluate import (
+    Measured,
     fold_of,
     folds,
     predict_generic,
@@ -580,6 +583,85 @@ def check_holdout_can_match_the_round_depth(bundle: Bundle, tmp: Path) -> None:
     assert HoldoutSpec(umi_per_cell=20_100).umi_per_cell == 20_100, "spec does not carry it"
 
 
+def check_low_rank_recovers_a_planted_factor_model(bundle: Bundle, tmp: Path) -> None:
+    """Projecting across targets must recover a planted low-rank signal from heavy noise, and
+    the basis must never see the row it reconstructs.
+
+    Noise is set so the raw per-target agreement is ~0.15, the regime our real transfer sits in.
+    A basis fit on all rows reproduces each row's own noise through its own loading, so the
+    honest leave-one-out form must gain less than the leaky self-fit — that gap is the leak.
+    """
+    rng = np.random.default_rng(31)
+    n_t, n_g, k_true = 200, 300, 3
+    loadings = rng.normal(0, 1, (n_t, k_true))
+    programs = np.linalg.qr(rng.normal(0, 1, (n_g, k_true)))[0].T  # orthonormal rows
+    signal = loadings @ programs
+    noise = rng.normal(0, 1, (n_t, n_g)) * (np.abs(signal).mean() * 6.5)
+    noisy = (signal + noise).astype(np.float32)
+
+    def agree(a, b):
+        return float(np.mean([np.corrcoef(x, y)[0, 1] for x, y in zip(a, b, strict=True)]))
+
+    raw = agree(noisy, signal)
+    assert 0.05 < raw < 0.30, f"fixture is not the intended SNR: {raw:.3f}"
+
+    self_fit = agree(project(noisy, *denoise_fit(noisy, k_true)), signal)
+    honest = agree(leave_one_out(noisy, k_true, folds=10), signal)
+    assert self_fit > raw + 0.2, f"projection did not denoise: {raw:.3f} -> {self_fit:.3f}"
+    assert honest > raw + 0.1, f"leave-one-out did not denoise: {raw:.3f} -> {honest:.3f}"
+
+    # The leak shrinks as targets accumulate (one row's noise is a smaller share of the basis),
+    # so it is measured on a small panel, where self-fitting is visibly optimistic.
+    few = noisy[:60]
+    few_signal = signal[:60]
+    leaky = agree(project(few, *denoise_fit(few, k_true)), few_signal)
+    clean = agree(leave_one_out(few, k_true, folds=10), few_signal)
+    assert leaky > clean + 0.02, f"no leak at 60 targets: self-fit {leaky:.3f} vs {clean:.3f}"
+
+    # the leak, stated directly: a basis fit without a row cannot reconstruct that row's noise
+    held = 7
+    keep = np.ones(n_t, bool)
+    keep[held] = False
+    basis, centre = denoise_fit(noisy[keep], k_true)
+    recon = project(noisy[held : held + 1], basis, centre)[0]
+    assert abs(np.corrcoef(recon, noise[held])[0, 1]) < 0.2, "the held-out row's noise leaked in"
+
+    assert np.array_equal(leave_one_out(noisy, 0), noisy), "rank 0 is not the identity"
+    too_many = agree(leave_one_out(noisy, 40, folds=10), signal)
+    assert too_many < honest, f"rank 40 ({too_many:.3f}) should beat neither rank 3 ({honest:.3f})"
+
+
+def check_denoised_measured_is_off_by_default(bundle: Bundle, tmp: Path) -> None:
+    """`rank=0` is byte-identical to today; `rank>0` changes a measured response and still
+    falls back to the generic for a target no source measured."""
+    table_path, esm_path = planted_files(tmp, genes=bundle.genes)
+    data = PseudobulkDataModule(table_path, esm_path, fold=None, batch_size=32)
+    model = DeltaMLP(4, len(bundle.genes), hidden=16, rank=4, dropout=0.0)
+    fit(model, data, tmp / "runs", "dn-axis", max_steps=20)
+    run = tmp / "runs" / "dn-axis"
+    table = PseudobulkTable.load(table_path)
+    controls = sp.csr_matrix(bundle.load_controls("A").X)
+    target = table.target[0]
+
+    plain, off = Measured(table), Measured(table, rank=0)
+    assert np.array_equal(plain.get(target), off.get(target)), "rank 0 changed the response"
+    assert np.allclose(Measured(table).get("NOT_A_TARGET"), plain.generic), "fallback broke"
+
+    deep = Measured(table, rank=2)
+    assert np.allclose(deep.get("NOT_A_TARGET"), deep.generic), "an unmeasured target was denoised"
+    assert not np.allclose(deep.get(target), plain.get(target)), "rank 2 changed nothing"
+
+    kw = dict(measured=table, seed=SEED)
+    base = predictor(run, bundle.genes, **kw)(controls, 1)
+    again = predictor(run, bundle.genes, rank=0, **kw)(controls, 1)
+    assert abs(again - base).nnz == 0, "rank=0 is not byte-identical to today's predictor"
+    out = predictor(run, bundle.genes, rank=2, **kw)(controls, 1)
+    assert abs(out - base).nnz > 0, "rank=2 did not change the emitted cells"
+    assert out[:, 1].sum() <= base[:, 1].sum() * 2, (
+        "the target's own gene was not still knocked down"
+    )
+
+
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
     """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
     # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
@@ -1030,6 +1112,8 @@ CHECKS = (
     check_response_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
+    check_low_rank_recovers_a_planted_factor_model,
+    check_denoised_measured_is_off_by_default,
     check_holdout_can_match_the_round_depth,
     check_review_recovers_the_scale_and_pairs_targets,
     check_graph_builds_typed_relations,
