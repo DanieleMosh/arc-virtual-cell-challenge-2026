@@ -11,7 +11,8 @@ contexts cut from the same experiments (after printing how well the two agree).
 `--singlecell` does the same for published raw single-cell screens (`*_raw_singlecell_01.h5ad`;
 Nadig et al. 2025 knock down 2,393 essential genes in HepG2 and in Jurkat, of which the support
 set carries 69 each) — a target measured in more cell lines transfers better to a new one.
-`--targets` prints how many of a round's targets the table has measured somewhere.
+`--targets` prints how many of a round's targets the table has measured somewhere;
+`--drop-targets` removes a panel so a rehearsal exercises the unmeasured path.
 Holding a context or a panel of targets out is done at training time, not here.
 """
 
@@ -52,6 +53,13 @@ def main() -> None:
     parser.add_argument("--replogle", type=Path, nargs="*", default=[])
     parser.add_argument("--singlecell", type=Path, nargs="*", default=[])
     parser.add_argument("--targets", type=Path, default=None, help="a pert_counts.csv")
+    parser.add_argument(
+        "--drop-targets",
+        type=Path,
+        default=None,
+        help="a pert_counts.csv whose targets the table must NOT contain, so a holdout's "
+        "panel falls to the predictor's fallback -- the final round's unmeasured case",
+    )
     parser.add_argument("--chunk", type=int, default=5000, help="cells per read")
     args = parser.parse_args()
 
@@ -76,6 +84,11 @@ def main() -> None:
         parts[bulk.context] = bulk
 
     table = PseudobulkTable.concat(list(parts.values()))
+    if args.drop_targets:
+        drop = set(pd.read_csv(args.drop_targets)["target_gene"])
+        before = len(table)
+        table = table.without(drop)
+        print(f"dropped {before - len(table)} rows of {len(drop)} held-out targets")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     table.save(args.output)
     print(

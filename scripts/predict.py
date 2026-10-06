@@ -2,7 +2,7 @@
 
 Usage: uv run scripts/predict.py <control|knockdown|transfer|mlp> [--data DIR] [-o OUT.h5ad]
            [--signatures NPZ] [--run DIR] [--checkpoint FILE] [--measured TABLE.npz]
-           [--scale S] [--residual]
+           [--scale S] [--residual] [--fallback model|generic]
 
 `transfer` needs signatures built by scripts/build_signatures.py. `mlp` needs a run
 directory trained by scripts/train_mlp.py; with `--measured` (a pseudobulk table), targets
@@ -37,6 +37,13 @@ def main() -> None:
         action="store_true",
         help="mlp: measured responses minus their source's mean response",
     )
+    parser.add_argument(
+        "--fallback",
+        choices=("model", "generic"),
+        default="model",
+        help="mlp: what serves a target --measured does not hold (the generic beat the model "
+        "on the depth-matched holdout)",
+    )
     args = parser.parse_args()
     output = args.output or Path("predictions") / f"{args.baseline}.h5ad"
 
@@ -54,9 +61,11 @@ def main() -> None:
             parser.error("mlp needs --run")
         measured = PseudobulkTable.load(args.measured) if args.measured else None
         known = set(measured.target) if measured is not None else set()
+        covered = sum(t in known for t in bundle.perts)
         print(
-            f"{args.run}: {sum(t in known for t in bundle.perts)}/"
-            f"{len(bundle.perts)} bundle targets take a measured response, the rest the model's"
+            f"{args.run}: {covered}/{len(bundle.perts)} bundle targets take a measured "
+            f"response, the remaining {len(bundle.perts) - covered} the {args.fallback} "
+            f"(see `make audit` for the per-branch breakdown)"
         )
         perturb = predictor(
             args.run,
@@ -66,6 +75,7 @@ def main() -> None:
             args.checkpoint,
             seed=args.seed,
             residual=args.residual,
+            fallback=args.fallback,
         )
     else:
         perturb = BASELINES[args.baseline]

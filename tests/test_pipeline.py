@@ -18,7 +18,7 @@ from scipy.stats import false_discovery_control, mannwhitneyu
 
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL, transfer
 from vcc26.bundle import Bundle
-from vcc26.counts import resample
+from vcc26.counts import MAX_ABS_LFC, resample
 from vcc26.data import PseudobulkDataModule
 from vcc26.evaluate import (
     fold_of,
@@ -34,7 +34,7 @@ from vcc26.graph import Graph, concat, edges, knn_edges, string_edges
 from vcc26.holdout import HoldoutSpec, build, thin_to_depth
 from vcc26.model import DeltaMLP, masked_pearson
 from vcc26.predict import blocks, write_prediction
-from vcc26.predictor import predictor
+from vcc26.predictor import Predictor, predictor
 from vcc26.pseudobulk import (
     Pseudobulk,
     PseudobulkTable,
@@ -599,6 +599,146 @@ def check_holdout_can_match_the_round_depth(bundle: Bundle, tmp: Path) -> None:
     assert abs(thin / target - 1) < 0.1, f"--umi-per-cell did not reach the bundle: {thin}"
 
 
+def check_fallback_sends_an_unmeasured_target_to_the_generic(bundle: Bundle, tmp: Path) -> None:
+    """A target the measured table does not hold takes the model or the generic, by policy.
+
+    On the depth-matched H1 holdout the model alone scored -0.049, the generic -0.034 and the
+    untouched controls -0.045, so the generic is the better fallback for a round with unmeasured
+    targets. `"model"` stays the default so every recorded run reproduces byte for byte.
+    """
+    table_path, esm_path = planted_files(tmp, genes=bundle.genes)
+    data = PseudobulkDataModule(table_path, esm_path, fold=None, batch_size=32)
+    model = DeltaMLP(4, len(bundle.genes), hidden=16, rank=4, dropout=0.0)
+    fit(model, data, tmp / "runs", "fb-axis", max_steps=20)
+    run = tmp / "runs" / "fb-axis"
+    full = PseudobulkTable.load(table_path)
+    controls = sp.csr_matrix(bundle.load_controls("A").X)
+    # drop one target from the measured table, so it is embeddable but unmeasured -- exactly the
+    # final round's situation for the handful of targets no source screen covers
+    unseen = full.target[1]
+    table = full.without({unseen})
+    measured_target = table.target[0]
+    assert unseen in set(data.esm_names) and unseen not in set(table.target), "fixture"
+
+    kw = dict(measured=table, seed=SEED)
+    m = Predictor(run, bundle.genes, **kw)
+    g = Predictor(run, bundle.genes, fallback="generic", **kw)
+    assert m.fallback == "model", "the default fallback changed"
+
+    # the default must be today's behaviour, raw response and emitted cells alike
+    assert not np.allclose(m.response(unseen, 1.0), m.generic), (
+        "fixture is useless: the model already predicts the generic"
+    )
+    plain = predictor(run, bundle.genes, **kw)(controls, 1)
+    assert abs(Predictor(run, bundle.genes, **kw)(controls, 1) - plain).nnz == 0, (
+        "the default fallback is not byte-identical to today"
+    )
+
+    # the policy diverts an unmeasured target, and only that
+    assert np.array_equal(g.response(unseen, 1.0), g.generic), "generic policy did not divert"
+    assert np.array_equal(g.response(measured_target, 1.0), m.response(measured_target, 1.0)), (
+        "the policy changed a measured response"
+    )
+    assert abs(g(controls, 1) - plain).nnz > 0, "the policy changed nothing observable"
+
+    # a target with no embedding was always on the generic, under either policy
+    assert np.array_equal(m.response("ZZZ", 1.0), m.generic), "an unembeddable target used a model"
+    assert np.array_equal(g.response("ZZZ", 1.0), g.generic)
+
+    try:
+        Predictor(run, bundle.genes, fallback="mlp", **kw)
+        raise AssertionError("an invalid fallback was accepted")
+    except ValueError:
+        pass
+
+
+def check_audit_counts_branches_and_the_gene_axis(bundle: Bundle, tmp: Path) -> None:
+    """The audit must count what the prediction is really made of: every target's branch, and
+    the bundle genes no model gene maps onto (they keep their control value, silently)."""
+    sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
+    import audit_round
+
+    axis = GENES[:4] + ["XTRA1", "XTRA2"]  # EEE/FFF are bundle genes the model axis lacks
+    table_path, esm_path = planted_files(tmp, genes=axis)
+    data = PseudobulkDataModule(table_path, esm_path, fold=None, batch_size=32)
+    fit(DeltaMLP(4, len(axis), hidden=16, rank=4, dropout=0.0), data, tmp / "runs", "au", 20)
+    run = tmp / "runs" / "au"
+    table = PseudobulkTable.load(table_path)
+    targets = [t for t in bundle.perts if t != "non-targeting"]
+
+    report = Predictor(run, bundle.genes, measured=table, seed=SEED).audit(targets)
+    counted = sum(len(report[k]) for k in ("measured", "model", "generic"))
+    assert counted == len(targets), f"branches do not cover the panel: {counted}/{len(targets)}"
+    assert not set(report["measured"]) & set(report["generic"]), "branches overlap"
+    assert set(report["off_axis"]) == {"EEE", "FFF"}, report["off_axis"]
+    assert report["on_axis"] == 4, f"gene mapping miscounted: {report['on_axis']}"
+    assert "ZZZ" in report["generic"], "a target off the gene and ESM axes left the generic"
+
+    generic_only = Predictor(run, bundle.genes, measured=table, fallback="generic", seed=SEED)
+    assert generic_only.audit(targets)["model"] == [], "the generic policy still routes to a model"
+
+    mass, heaviest = audit_round.expression_mass(bundle, ["EEE", "FFF"])
+    assert 0.0 < mass < 1.0 and heaviest[0][0] in ("EEE", "FFF"), (mass, heaviest)
+    assert audit_round.expression_mass(bundle, [])[0] == 0.0, "no off-axis gene must cost no mass"
+
+
+def check_audit_blocks_a_silent_zero_prediction(bundle: Bundle, tmp: Path) -> None:
+    """The audit stands in for the leaderboard: the final round gives no feedback, so it must
+    exit non-zero on the failures a score would never reveal, and zero on a healthy run."""
+    sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
+    import audit_round
+
+    assert MAX_ABS_LFC == 3.0, "the clip rail moved; the scale-4 recipe needs re-checking"
+    table_path, esm_path = planted_files(tmp, genes=bundle.genes)
+    data = PseudobulkDataModule(table_path, esm_path, fold=None, batch_size=32)
+    fit(
+        DeltaMLP(4, len(bundle.genes), hidden=16, rank=4, dropout=0.0), data, tmp / "runs", "az", 20
+    )
+    run = tmp / "runs" / "az"
+    # one of the synthetic bundle's three targets is off the gene axis on purpose, so its
+    # coverage is 2/3; a real round's threshold is 80% (K562 GWPS alone covers 272/300)
+    base = [
+        "--data",
+        str(bundle.root),
+        "--run",
+        str(run),
+        "--measured",
+        str(table_path),
+        "--min-measured",
+        "0.6",
+    ]
+
+    assert audit_round.main([*base, "--scale", "1"]) == 0, "the audit failed a healthy run"
+    assert audit_round.main([*base, "--mass-limit", "-1"]) == 1, "a lost gene axis passed"
+    assert audit_round.main([*base, "--min-measured", "0.9"]) == 1, "thin coverage passed"
+    assert audit_round.main([*base, "--scale", "500", "--clip-limit", "0.0"]) == 1, (
+        "a railing response passed"
+    )
+
+    # a silent model over a zero generic: every response is all zeros, which no score would show
+    ckpt = torch.load(run / "checkpoints" / "final.ckpt", weights_only=False)
+    ckpt["state_dict"] = {k: torch.zeros_like(v) for k, v in ckpt["state_dict"].items()}
+    torch.save(ckpt, run / "checkpoints" / "zero.ckpt")
+    np.save(run / "generic.npy", np.zeros(len(bundle.genes), dtype=np.float32))
+    assert (
+        audit_round.main(
+            [
+                "--data",
+                str(bundle.root),
+                "--run",
+                str(run),
+                "--checkpoint",
+                "zero.ckpt",
+                "--fallback",
+                "generic",
+                "--min-measured",
+                "0.0",
+            ]
+        )
+        == 1
+    ), "an all-zero prediction passed"
+
+
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
     """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
     # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
@@ -1049,6 +1189,9 @@ CHECKS = (
     check_response_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_mlp_predictor_moves_only_what_it_predicts,
+    check_fallback_sends_an_unmeasured_target_to_the_generic,
+    check_audit_counts_branches_and_the_gene_axis,
+    check_audit_blocks_a_silent_zero_prediction,
     check_holdout_can_match_the_round_depth,
     check_review_recovers_the_scale_and_pairs_targets,
     check_graph_builds_typed_relations,

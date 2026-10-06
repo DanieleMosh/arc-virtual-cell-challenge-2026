@@ -328,24 +328,65 @@ upload (`--dry-run` to only validate).
 ## Final round
 
 The final bundle (Oct 22) brings new contexts (D/E/F), its own `gene_names.csv` and its own
-panel, and final predictions get no leaderboard feedback. Nothing below assumes validation's
-shape. It was rehearsed end to end on a synthetic stand-in: contexts D/E/F, a shuffled gene list
-with genes dropped and added, and a panel mixing measured, unmeasured and off-axis targets.
+panel, and final predictions get **no leaderboard feedback** — a coverage or packaging bug is
+invisible from a score, so every safeguard is local and runs before anything is built. Nothing
+below assumes validation's shape. Rehearsed end to end on a synthetic stand-in: contexts D/E/F,
+a shuffled gene list with genes dropped and added, and a panel mixing measured, unmeasured and
+off-axis targets.
 
 ```sh
-make data ROUND=final           # -> data/final/
-make verify ROUND=final         # against its own manifest.json; fails if it is the validation panel
-make predict ROUND=final BASELINE=mlp MODEL_DIR=<run> MEASURED=<table> SCALE=4  # the entry's run + table
-make prep ROUND=final BASELINE=mlp   # tells vcc prep the round's contexts and gene count
+make data   ROUND=final                                  # -> data/final/
+make verify ROUND=final                                  # its own manifest.json; fails on a stale val download
+make audit  ROUND=final MODEL_DIR=<run> MEASURED=<table> SCALE=4   # <- before anything is built
+make predict ROUND=final BASELINE=mlp MODEL_DIR=<run> MEASURED=<table> SCALE=4
+make prep   ROUND=final BASELINE=mlp                     # passes the round's contexts and gene count
 make submit ROUND=final BASELINE=mlp
 ```
 
-- `make predict` prints `N/300 bundle targets take a measured response`. The table does not
-  depend on the round, so nothing is rebuilt. A low N means the panel's symbols miss the sources'.
-- `vcc prep` defaults to validation's contexts and gene count (A,B,C; 18,533) and rejects D/E/F
-  outright. `make prep` passes the round's own (`Bundle.prep_args`).
-- The dataset id is `controls` in both rounds, so the manifest's `partition` is what tells a
-  final bundle from a stale validation download. `make verify` checks it for `data/final`.
+`make audit` is what substitutes for the leaderboard. It loads the actual bundle, run directory
+and measured table and reports what the prediction is really made of: which branch of
+`Predictor.response` each target takes (the measured lookup, the model, or the shared generic
+response), how much of the control-cell expression sits on bundle genes the model's axis lacks,
+and whether a sample of targets emits a non-zero, finite, unclipped response. **It exits
+non-zero on a violation, and nothing is packaged until it exits 0.**
+
+- `SCALE=4` is the known-good multiplier: 0.1993 on the depth-matched H1 holdout against
+  −0.045 for the untouched controls. Do not change it on submission day.
+- `FALLBACK` chooses what serves a target the measured table does not hold. The default
+  `model` reproduces every recorded run; `generic` uses the shared mean response instead, which
+  scored −0.034 against the model's −0.049 on that holdout. Expect only a handful of such
+  targets: K562 GWPS alone covers 272/300 validation targets, and with the two Orion screens it
+  was 300/300. `make audit` prints the policy in force and names the affected symbols.
+- **The last submission of a session must be the best recipe.** The leaderboard displays a
+  team's *latest* entry, not its best, so a diagnostic uploaded afterwards replaces it.
+- **Two submissions per UTC day**, final deadline **Nov 5**. Budget one for the known-good
+  recipe and hold one in reserve.
+- The round's `pert_counts.csv` carries only `target_gene`; `Bundle.load` defaults to 400 cells
+  per perturbation, so nothing downstream may assume an `n_cells` column.
+
+### If `make audit` fails
+
+| Failure | Meaning | Action |
+|---|---|---|
+| off-axis expression mass > 5% | the bundle ships genes the model's axis lacks, so they keep their control value | rebuild the table on the bundle's axis (`make pseudobulk ROUND=final`) |
+| a target emits an all-zero response | wrong checkpoint, zeroed generic, or an empty axis intersection | check `MODEL_DIR`/`CKPT` and that `genes.txt` overlaps `gene_names.csv`; **do not submit** |
+| measured coverage < 80% | the panel's symbols miss the sources' (symbol drift), not new biology | diff the panel against the table's targets; rebuild with the round's `pert_counts.csv` |
+| clipped > 2% | responses rail at `MAX_ABS_LFC` (3.0) at this scale | leave `SCALE=4`; a railing response is a table bug |
+| `make verify` says partition `val` | a stale validation download | `rm -rf data/final && make data ROUND=final` |
+
+### Rehearsing the unmeasured path
+
+On every holdout so far each target was measured, so the fallback never fired. To score it,
+build a table that deliberately omits the holdout's panel:
+
+```sh
+make holdout HOLDOUT=hepg2 UMI_PER_CELL=20100
+make pseudobulk PSEUDOBULK=models/pseudobulk/support-unseen-hepg2.npz ROUND=holdout-hepg2 UNSEEN=1
+make predict ROUND=holdout-hepg2 BASELINE=mlp MODEL_DIR=<run> \
+     MEASURED=models/pseudobulk/support-unseen-hepg2.npz SCALE=4 FALLBACK=generic \
+     PRED=predictions/holdout-hepg2/unseen-generic
+# ... the same with FALLBACK=model, plus BASELINE=control, then `make score` and `make review`
+```
 
 ## Repository conventions
 

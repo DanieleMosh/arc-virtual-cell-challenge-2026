@@ -8,6 +8,8 @@ residual (the models do not learn it — the loss masks it out). Where `measured
 target (another context perturbed it), that measured response is used instead of the model's
 (`residual`: without its source context's mean response). Genes off the model's axis, and
 targets the run cannot featurise, keep the generic response.
+`fallback` chooses what serves a target the measured table lacks; `audit` counts which
+branch every target takes and what the bundle's gene axis costs.
 
 `run.toml` names the model (`mlp` by default, `rgat`). A graph model needs the context before
 its first block — `enter(context, controls)` encodes the gene graph once per context — and
@@ -15,7 +17,9 @@ its first block — `enter(context, controls)` encodes the gene graph once per c
 """
 
 import tomllib
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import scipy.sparse as sp
@@ -55,6 +59,7 @@ class Predictor:
         seed: int = 0,
         device: str | None = None,
         residual: bool = False,
+        fallback: Literal["model", "generic"] = "model",
     ):
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -76,6 +81,9 @@ class Predictor:
         self.responses = Measured(measured, residual) if measured is not None else None
         self.known = self.responses.targets if self.responses is not None else set()
 
+        if fallback not in ("model", "generic"):
+            raise ValueError(f"fallback must be 'model' or 'generic', not {fallback!r}")
+        self.fallback = fallback
         self.genes, self.scale = genes, scale
         self.cols = gene_columns(self.model_genes, genes)
         self.present = self.cols >= 0
@@ -95,10 +103,18 @@ class Predictor:
             self.nodes = self.model.encode(self.expr)
 
     def response(self, target: str | None, expression: float) -> np.ndarray:
-        """Natural-log fold change per model gene."""
+        """Natural-log fold change per model gene.
+
+        Three branches: the measured response (the lookup, which is what scores), the model, or
+        the generic — the mean response every knockdown shares. `fallback` chooses which of the
+        last two serves a target the measured table does not hold. On the depth-matched H1
+        holdout the model alone scored -0.049 against -0.034 for the generic and -0.045 for the
+        untouched controls, so `"generic"` is the better choice for a round with unmeasured
+        targets; `"model"` is the default so every recorded run reproduces.
+        """
         if target in self.known:
             return self.responses.get(target)
-        if target not in self.esm:
+        if self.fallback == "generic" or target not in self.esm:
             return self.generic
         batch = {
             "pert_feat": torch.from_numpy(self.esm[target][None, :]).to(self.device),
@@ -112,6 +128,32 @@ class Predictor:
             else:
                 out = self.model(batch)
         return self.generic + out[0].cpu().numpy()
+
+    def audit(self, targets: Iterable[str]) -> dict:
+        """Which branch of `response` each target takes, and what the gene axis costs.
+
+        `measured` is the lookup, `model` the network, `generic` the shared response — the three
+        are disjoint and cover every target. `off_axis` names the *bundle* genes no model gene
+        maps onto: their response is never written (`present` drops them), so they stay at their
+        control value, silently. A round gives no feedback, so this is counted rather than hoped.
+        """
+        measured, model, generic = [], [], []
+        for t in targets:
+            if t in self.known:
+                measured.append(t)
+            elif self.fallback == "generic" or t not in self.esm:
+                generic.append(t)
+            else:
+                model.append(t)
+        written = set(self.cols[self.present].tolist())
+        return {
+            "measured": measured,
+            "model": model,
+            "generic": generic,
+            "embeddable": [t for t in generic if t in self.esm],
+            "off_axis": [g for i, g in enumerate(self.genes) if i not in written],
+            "on_axis": int(self.present.sum()),
+        }
 
     def __call__(self, x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
         target = self.genes[gene_idx] if gene_idx is not None else None
