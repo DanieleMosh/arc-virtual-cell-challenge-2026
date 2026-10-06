@@ -37,6 +37,40 @@ def target_expression(control: np.ndarray, genes: list[str], targets: list[str])
     return np.log1p(np.where(cols >= 0, values, 0.0)).astype(np.float32)
 
 
+def perturbation_features(table, keep: np.ndarray, basis: np.ndarray, targets) -> np.ndarray:
+    """[rows, k + 1] what knocking each row's target down did *elsewhere*, plus how well measured.
+
+    The representation every top team of the 2025 round converged on: a perturbation is described
+    by its own measured effect, transferred from the other cell lines that have it (Turbine's
+    write-up averages such signatures over seven lines and reduces them with PCA; the third-place
+    entry aggregates them with a cell-line similarity weight). Unlike `response_features`, which
+    hangs a signature on every *gene* of the graph and so has nothing to say about a target no
+    context perturbed, this is a feature of the perturbation being predicted — the round's targets
+    all have one. The last column is `log1p` of the cells behind the signature, which bounds how
+    much of it is real: apparent response strength tracks depth closely (Turbine include the same
+    feature; on our own table the correlation is -0.97 on the log scale).
+
+    `keep` selects the rows the signature may be built from — pass the rows of the *other*
+    contexts, as `PseudobulkDataModule` does, so a row's own label never reaches its feature.
+    Targets with no signature anywhere get zeros, which is also what a new target would get.
+    """
+    uniq, signature = response_signatures(table, keep)
+    at = {int(g): i for i, g in enumerate(uniq)}
+    index = {g: i for i, g in enumerate(table.genes)}
+    cells = np.zeros(len(table.genes))
+    rows = np.flatnonzero(keep & np.isin(table.target, table.genes))
+    np.add.at(cells, [index[t] for t in table.target[rows]], table.n_cells[rows])
+    out = np.zeros((len(targets), basis.shape[1] + 1), dtype=np.float32)
+    if len(uniq):
+        scores = (signature - signature.mean(0)) @ basis
+        for i, t in enumerate(targets):
+            j = at.get(index.get(t, -1), -1)
+            if j >= 0:
+                out[i, :-1] = scores[j]
+                out[i, -1] = np.log1p(cells[index[t]])
+    return out
+
+
 def table_features(table, esm_names: list[str], esm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """([rows, k + 1] features, [rows] has-embedding) for a PseudobulkTable's rows.
 
