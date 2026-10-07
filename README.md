@@ -352,11 +352,14 @@ non-zero on a violation, and nothing is packaged until it exits 0.**
 
 - `SCALE=4` is the known-good multiplier: 0.1993 on the depth-matched H1 holdout against
   −0.045 for the untouched controls. Do not change it on submission day.
-- `FALLBACK` chooses what serves a target the measured table does not hold. The default
-  `model` reproduces every recorded run; `generic` uses the shared mean response instead, which
-  scored −0.034 against the model's −0.049 on that holdout. Expect only a handful of such
-  targets: K562 GWPS alone covers 272/300 validation targets, and with the two Orion screens it
-  was 300/300. `make audit` prints the policy in force and names the affected symbols.
+- `FALLBACK` chooses what serves a target the measured table does not hold, and the choice
+  depends on which run you ship. Measured on the depth-matched holdout with every target on the
+  fallback: a **signature-trained** run (`--pert-signature --response-k 256`) scores **+0.019**,
+  the shared generic response −0.034, untouched controls −0.045, and a sequence-only run −0.049.
+  So ship a signature-trained run and keep the default `FALLBACK=model`; use `generic` only if no
+  such run is available. Expect a handful of affected targets: K562 GWPS alone covers 272/300
+  validation targets, and with the two Orion screens it was 300/300. `make audit` prints the
+  policy in force and names the affected symbols.
 - **The last submission of a session must be the best recipe.** The leaderboard displays a
   team's *latest* entry, not its best, so a diagnostic uploaded afterwards replaces it.
 - **Two submissions per UTC day**, final deadline **Nov 5**. Budget one for the known-good
