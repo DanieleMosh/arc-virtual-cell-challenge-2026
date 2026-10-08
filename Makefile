@@ -26,12 +26,15 @@ FALLBACK ?= model
 # mlp: MATCH=1 steers every emitted block onto the context's control profile, so a block's
 # mean carries the predicted shift without the sampling error of its random draw
 MATCH ?=
+# mlp: denoise measured responses on RANK components across targets (0 = off, see vcc26.denoise)
+RANK ?= 0
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
            $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
            $(if $(strip $(RESIDUAL)),--residual) \
            $(if $(filter-out model,$(FALLBACK)),--fallback $(FALLBACK)) \
-           $(if $(strip $(MATCH)),--match)
+           $(if $(strip $(MATCH)),--match) \
+           $(if $(filter-out 0,$(RANK)),--rank $(RANK))
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it

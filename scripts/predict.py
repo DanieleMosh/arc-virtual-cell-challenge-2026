@@ -2,7 +2,7 @@
 
 Usage: uv run scripts/predict.py <control|knockdown|transfer|mlp> [--data DIR] [-o OUT.h5ad]
            [--signatures NPZ] [--run DIR] [--checkpoint FILE] [--measured TABLE.npz]
-           [--scale S] [--residual] [--fallback model|generic]
+           [--scale S] [--residual] [--fallback model|generic] [--match] [--rank K]
 
 `transfer` needs signatures built by scripts/build_signatures.py. `mlp` needs a run
 directory trained by scripts/train_mlp.py; with `--measured` (a pseudobulk table), targets
@@ -49,6 +49,12 @@ def main() -> None:
         help="mlp: what serves a target --measured does not hold (the generic beat the model "
         "on the depth-matched holdout)",
     )
+    parser.add_argument(
+        "--rank",
+        type=int,
+        default=0,
+        help="mlp: denoise measured responses on this many components across targets (0 = off)",
+    )
     args = parser.parse_args()
     output = args.output or Path("predictions") / f"{args.baseline}.h5ad"
 
@@ -82,6 +88,7 @@ def main() -> None:
             residual=args.residual,
             fallback=args.fallback,
             match=args.match,
+            rank=args.rank,
         )
     else:
         perturb = BASELINES[args.baseline]

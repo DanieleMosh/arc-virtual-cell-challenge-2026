@@ -72,22 +72,46 @@ def predict_generic(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:
 class Measured:
     """Per-target measured responses of a table: the mean fold change across its contexts.
 
+    With `rank`, every measured response is reconstructed from the low-rank structure across
+    targets (`vcc26.denoise`), which averages out pseudobulk noise; `rank=0` is off.
+
     Computed once (the fold-change table is rows x genes); `get` is then a lookup. With
     `residual`, each response has its source context's mean response removed, leaving only
     what is specific to the target — for a context whose common response is unlike the
     source's, the shared part is what would be transferred wrongly for every target.
     """
 
-    def __init__(self, train: PseudobulkTable, residual: bool = False):
+    def __init__(
+        self,
+        train: PseudobulkTable,
+        residual: bool = False,
+        rank: int = 0,
+        folds: int = 20,
+        seed: int = 0,
+    ):
         self.generic = generic(train)
         self.targets = set(train.target)
         self._lfc, self._mask, self._target = train.lfc(), train.mask(), train.target
         if residual:
             self._lfc = self._lfc - context_generic(train)[train.context]
             self.generic = np.zeros_like(self.generic)
+        self._denoised: dict[str, np.ndarray] | None = None
+        if rank > 0:
+            self._denoised = self._denoise(rank, folds, seed)
+
+    def _denoise(self, rank: int, folds: int, seed: int) -> dict[str, np.ndarray]:
+        """Every measured target's response, reconstructed low-rank across targets."""
+        from vcc26 import denoise
+
+        targets = sorted(self.targets)
+        rows, seen = denoise.stack(self, targets)
+        out = denoise.leave_one_out(rows[seen], rank, folds, seed) + self.generic
+        return dict(zip([t for t, k in zip(targets, seen, strict=True) if k], out, strict=True))
 
     def get(self, target: str) -> np.ndarray:
         """The target's mean measured fold change, the generic where no context measures a gene."""
+        if self._denoised is not None and target in self._denoised:
+            return self._denoised[target]
         seen = self._target == target
         if not seen.any():
             return self.generic

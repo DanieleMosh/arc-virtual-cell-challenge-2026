@@ -12,6 +12,7 @@ targets the run cannot featurise, keep the generic response.
 carries the predicted shift without the sampling error of its own random draw.
 `fallback` chooses what serves a target the measured table lacks; `audit` counts which
 branch every target takes and what the bundle's gene axis costs.
+With `rank`, measured responses are denoised across targets first (`vcc26.denoise`).
 
 `run.toml` names the model (`mlp` by default, `rgat`). A graph model needs the context before
 its first block — `enter(context, controls)` encodes the gene graph once per context — and
@@ -63,6 +64,7 @@ class Predictor:
         residual: bool = False,
         fallback: Literal["model", "generic"] = "model",
         match: bool = False,
+        rank: int = 0,
     ):
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -81,7 +83,7 @@ class Predictor:
         self.esm = dict(zip(features["names"].astype(str), features["esm"], strict=True))
         if measured is not None and measured.genes != self.model_genes:
             raise ValueError("the measured table is not on the run's gene axis")
-        self.responses = Measured(measured, residual) if measured is not None else None
+        self.responses = Measured(measured, residual, rank) if measured is not None else None
         self.known = self.responses.targets if self.responses is not None else set()
 
         if fallback not in ("model", "generic"):
