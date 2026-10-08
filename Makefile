@@ -23,11 +23,15 @@ RESIDUAL ?=
 # mlp: what serves a target MEASURED does not hold -- model | generic (the shared mean
 # response, which beat the model on the depth-matched holdout)
 FALLBACK ?= model
+# mlp: MATCH=1 steers every emitted block onto the context's control profile, so a block's
+# mean carries the predicted shift without the sampling error of its random draw
+MATCH ?=
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
            $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
            $(if $(strip $(RESIDUAL)),--residual) \
-           $(if $(filter-out model,$(FALLBACK)),--fallback $(FALLBACK))
+           $(if $(filter-out model,$(FALLBACK)),--fallback $(FALLBACK)) \
+           $(if $(strip $(MATCH)),--match)
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it

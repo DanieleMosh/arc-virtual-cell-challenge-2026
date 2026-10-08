@@ -739,6 +739,70 @@ def check_audit_blocks_a_silent_zero_prediction(bundle: Bundle, tmp: Path) -> No
     ), "an all-zero prediction passed"
 
 
+def check_matched_emission_removes_draw_noise_not_cell_noise(bundle: Bundle, tmp: Path) -> None:
+    """Steering a block onto the population profile removes the sampling error of its random
+    draw, without touching the per-cell spread the rank test relies on.
+
+    Lowering per-cell variance is a known trap: it makes unmoved genes significant (see
+    `check_resample_keeps_the_noise`). This is the other kind of noise — the block *mean*
+    differing from the population mean because 400 cells were drawn at random — and it must go
+    while per-cell variance and the null call rate stay where they were.
+    """
+    rng = np.random.default_rng(41)
+    n_genes = 300
+    gene_mean = np.geomspace(0.05, 40, n_genes)
+    pop_rates = rng.gamma(2.0, 1 / 2.0, size=(6000, n_genes)) * gene_mean[None, :]  # phi 0.5
+    pop = sp.csr_matrix(rng.poisson(pop_rates).astype(np.float32))
+    target = np.asarray(pop.sum(0)).ravel()
+    share = target / target.sum()
+
+    def deviation(block):
+        got = np.asarray(block.sum(0)).ravel()
+        return float(np.abs(np.log1p(5e4 * got / got.sum()) - np.log1p(5e4 * share)).mean())
+
+    raw_dev, matched_dev, raw_var, matched_var = [], [], [], []
+    ones = np.ones(n_genes)
+    for _ in range(20):
+        block = pop[rng.integers(pop.shape[0], size=400)]
+        matched = resample(block, ones, np.random.default_rng(1), target=target)
+        raw_dev.append(deviation(block))
+        matched_dev.append(deviation(matched))
+        raw_var.append(block.toarray().var(0).mean())
+        matched_var.append(matched.toarray().var(0).mean())
+    assert np.mean(matched_dev) < np.mean(raw_dev) / 3, (
+        f"draw noise not removed: {np.mean(raw_dev):.4f} -> {np.mean(matched_dev):.4f}"
+    )
+    ratio = np.mean(matched_var) / np.mean(raw_var)
+    assert 0.85 < ratio < 1.15, f"per-cell variance moved by {ratio:.2f}x"
+
+    # integer counts, library kept, and unmoved genes are not made significant
+    assert np.array_equal(matched.data, np.rint(matched.data)), "fractional counts"
+    assert abs(matched.sum() / block.sum() - 1) < 0.02, "the library drifted"
+    ref = pop[rng.integers(pop.shape[0], size=2000)].toarray()
+    assert called(matched.toarray(), ref) <= 0.01 * n_genes, "matching manufactured DE calls"
+
+    # a planted shift lands closer to its rate than the raw draw lets it
+    rate = np.ones(n_genes)
+    rate[100:200] = 1.15
+    hits = {False: [], True: []}
+    for seed in range(10):
+        block = pop[np.random.default_rng(seed).integers(pop.shape[0], size=400)]
+        for use in (False, True):
+            out = resample(block, rate, np.random.default_rng(seed), target=target if use else None)
+            got = np.asarray(out.sum(0)).ravel()
+            realised = (got / got.sum()) / share
+            hits[use].append(
+                np.abs(np.log(realised[100:200] / realised[200:].mean()) - np.log(1.15)).mean()
+            )
+    assert np.mean(hits[True]) < np.mean(hits[False]), "matching did not sharpen a planted shift"
+
+    # off is byte-identical
+    block = pop[:400]
+    a = resample(block, rate, np.random.default_rng(3))
+    b = resample(block, rate, np.random.default_rng(3), target=None)
+    assert abs(a - b).nnz == 0, "target=None is not the old path"
+
+
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
     """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
     # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
@@ -1173,6 +1237,7 @@ def check_resample_keeps_the_noise(bundle: Bundle, tmp: Path) -> None:
 
 CHECKS = (
     check_resample_keeps_the_noise,
+    check_matched_emission_removes_draw_noise_not_cell_noise,
     check_control_is_identity,
     check_prep_is_told_the_rounds_contexts,
     check_knockdown_touches_only_the_target,
