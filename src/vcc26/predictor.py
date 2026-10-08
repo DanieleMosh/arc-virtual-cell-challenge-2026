@@ -8,6 +8,8 @@ residual (the models do not learn it — the loss masks it out). Where `measured
 target (another context perturbed it), that measured response is used instead of the model's
 (`residual`: without its source context's mean response). Genes off the model's axis, and
 targets the run cannot featurise, keep the generic response.
+`match` steers each emitted block onto the context's control profile, so a block's mean
+carries the predicted shift without the sampling error of its own random draw.
 `fallback` chooses what serves a target the measured table lacks; `audit` counts which
 branch every target takes and what the bundle's gene axis costs.
 
@@ -60,6 +62,7 @@ class Predictor:
         device: str | None = None,
         residual: bool = False,
         fallback: Literal["model", "generic"] = "model",
+        match: bool = False,
     ):
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -84,6 +87,8 @@ class Predictor:
         if fallback not in ("model", "generic"):
             raise ValueError(f"fallback must be 'model' or 'generic', not {fallback!r}")
         self.fallback = fallback
+        self.match = match
+        self.population: np.ndarray | None = None  # [bundle genes], set by `enter`
         self.genes, self.scale = genes, scale
         self.cols = gene_columns(self.model_genes, genes)
         self.present = self.cols >= 0
@@ -92,10 +97,12 @@ class Predictor:
         self.nodes = self.expr = None  # a graph model's context encoding
 
     def enter(self, context: str, controls: sp.csr_matrix) -> None:
-        """Encode the context for a graph model: its control expression on the model's genes."""
+        """Take the context's controls: their summed profile, which `match` steers every block
+        onto, and for a graph model its encoding of the control expression."""
+        pseudobulk = np.asarray(controls.sum(0)).ravel()
+        self.population = pseudobulk.astype(np.float64)
         if not hasattr(self.model, "encode"):
             return
-        pseudobulk = np.asarray(controls.sum(0)).ravel()
         expr = np.zeros(len(self.model_genes), dtype=np.float32)
         expr[self.present] = pseudobulk[self.cols[self.present]] / max(pseudobulk.sum(), 1.0) * 1e4
         self.expr = torch.from_numpy(np.log1p(expr)).to(self.device)
@@ -164,7 +171,10 @@ class Predictor:
         lfc[self.cols[self.present]] = response[self.present]
         if gene_idx is not None:
             lfc[gene_idx] = 0.0
-        out = resample(x, rates(lfc, self.scale), self.rng)
+        if self.match and self.population is None:
+            raise RuntimeError("match needs enter(context, controls) before the first block")
+        target = self.population if self.match else None
+        out = resample(x, rates(lfc, self.scale), self.rng, target=target)
         if gene_idx is None:
             return out
         knockdown = np.ones(len(self.genes))

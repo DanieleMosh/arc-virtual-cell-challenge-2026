@@ -35,6 +35,7 @@ def resample(
     rng: np.random.Generator,
     keep_library: bool = True,
     overdispersed: bool = True,
+    target: np.ndarray | None = None,
 ) -> sp.csr_matrix:
     """Cells `x` [cells x genes, integer counts] with gene g's expected total scaled by rate[g].
 
@@ -44,14 +45,33 @@ def resample(
     gene's own overdispersion (from the cells given), so an increased gene keeps a realistic
     spread; `overdispersed=False` adds plain Poisson counts, which are tighter than real cells
     and get a small shift called significant more easily than a real one would be.
+
+    `target` (a per-gene count profile, e.g. the summed control cells of the whole context)
+    steers the block's own composition onto it before the rates apply: gene g's expected total
+    becomes `rate[g] * target-share[g]` of the block's library rather than `rate[g]` times
+    whatever this particular draw of cells happened to hold. A block of 400 cells drawn at
+    random deviates from its population about as much as a knockdown moves it, so without this
+    a small predicted shift is buried in the draw. Each cell keeps its own counts and spread —
+    the correction is a near-1 thinning or a small addition — so per-cell variance, and with it
+    the rank test's behaviour on unmoved genes, is untouched. Genes the block never saw get
+    their expected share added as Poisson counts.
     """
     x = sp.csr_matrix(x, dtype=np.float32)
     rate = np.asarray(rate, dtype=np.float64)
-    if np.all(np.abs(rate - 1) < UNCHANGED):
+    if target is None and np.all(np.abs(rate - 1) < UNCHANGED):
         return x
     depth = np.asarray(x.sum(1)).ravel()
     composition = np.asarray(x.sum(0)).ravel() / max(depth.sum(), 1.0)
-    if keep_library:
+    missing = None
+    if target is not None:
+        share = np.asarray(target, dtype=np.float64)
+        goal = rate * share / max(share.sum(), 1e-300)  # expected share of the block's library
+        if keep_library:
+            goal = goal / max(goal.sum(), 1e-300)
+        seen = composition > 0
+        missing = np.flatnonzero(~seen & (goal > 0))
+        rate = np.where(seen, goal / np.where(seen, composition, 1.0), 1.0)
+    elif keep_library:
         rate = rate / float(rate @ composition)
 
     out = x.copy()
@@ -73,6 +93,13 @@ def resample(
             )
         added = sp.csr_matrix(rng.poisson(expected).astype(np.float32))
         out = out + sp.csr_matrix((added.data, up[added.indices], added.indptr), shape=out.shape)
+    if missing is not None and missing.size:
+        fresh = sp.csr_matrix(
+            rng.poisson(depth[:, None] * goal[missing][None, :]).astype(np.float32)
+        )
+        out = out + sp.csr_matrix(
+            (fresh.data, missing[fresh.indices], fresh.indptr), shape=out.shape
+        )
     out = sp.csr_matrix(out)
     out.eliminate_zeros()
     out.sort_indices()

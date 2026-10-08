@@ -38,6 +38,11 @@ def main() -> None:
         help="mlp: measured responses minus their source's mean response",
     )
     parser.add_argument(
+        "--match",
+        action="store_true",
+        help="mlp: steer each block onto the context's control profile (no draw noise in its mean)",
+    )
+    parser.add_argument(
         "--fallback",
         choices=("model", "generic"),
         default="model",
@@ -76,6 +81,7 @@ def main() -> None:
             seed=args.seed,
             residual=args.residual,
             fallback=args.fallback,
+            match=args.match,
         )
     else:
         perturb = BASELINES[args.baseline]
