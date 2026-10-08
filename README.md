@@ -360,8 +360,10 @@ non-zero on a violation, and nothing is packaged until it exits 0.**
   such run is available. Expect a handful of affected targets: K562 GWPS alone covers 272/300
   validation targets, and with the two Orion screens it was 300/300. `make audit` prints the
   policy in force and names the affected symbols.
-- **The last submission of a session must be the best recipe.** The leaderboard displays a
-  team's *latest* entry, not its best, so a diagnostic uploaded afterwards replaces it.
+- **Record every submission in [docs/submissions.md](docs/submissions.md).** The leaderboard
+  displays only a team's *latest* entry, and `vcc status` answers only for that one, so the
+  file is the history. Never spend a slot re-submitting an old recipe just to change what the
+  board displays.
 - **Two submissions per UTC day**, final deadline **Nov 5**. Budget one for the known-good
   recipe and hold one in reserve.
 - The round's `pert_counts.csv` carries only `target_gene`; `Bundle.load` defaults to 400 cells
