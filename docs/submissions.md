@@ -22,7 +22,9 @@ Overall is the mean of the six metric scores. Dates are local to the machine tha
 | 2026-09-30 | `x14LC2z66ECwciA9J4hF` | measured + Orion, ×4, coherence 0.5 | 0.1209 | 0.491 | 0 | 0.076 | −0.005 | 0.169 | −0.005 | 476 |
 | 2026-10-07 | `lslKRlkxixDT3rpEiCde` | measured + Orion, ×4 (re-submission) | 0.1228 | 0.504 | 0 | 0.064 | 0.003 | 0.166 | −0.000 | 552 |
 | 2026-10-08 | `LRrPfXGujIpGi7XKm21I` | measured + Orion, ×2, matched emission | 0.1089 | 0.568 | 0.009 | 0.116 | −0.195 | 0.158 | −0.002 | 603 |
-| 2026-10-08 | `251MuE6nLxb5DdFfnEd4` | **measured + Orion, ×3, matched emission (best)** | **0.1362** | 0.563 | 0 | 0.113 | −0.021 | 0.162 | 0.000 | 505 |
+| 2026-10-08 | `251MuE6nLxb5DdFfnEd4` | measured + Orion, ×3, matched emission | 0.1362 | 0.563 | 0 | 0.113 | −0.021 | 0.162 | 0.000 | 505 |
+| 2026-10-09 | `mPPWm4OZLLgRiIAh9sPG` | **measured + Orion, ×3.5, matched emission (best)** | **0.1373** | 0.564 | 0 | 0.098 | −0.005 | 0.166 | 0.002 | 528 |
+| 2026-10-09 | `YO36lmWlNhVRdezjojw5` | measured + Orion, ×4, matched emission | 0.1360 | 0.564 | 0 | 0.076 | 0.001 | 0.173 | 0.003 | 540 |
 
 Two earlier entries carry no score here: an early `knockdown` upload
 (`WocEGz5j3ORI5JnYXpZm`), and the 2026-09-30 ×4 entry, whose id was not logged.
