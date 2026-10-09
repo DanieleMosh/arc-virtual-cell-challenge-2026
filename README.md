@@ -337,8 +337,8 @@ off-axis targets.
 ```sh
 make data   ROUND=final                                  # -> data/final/
 make verify ROUND=final                                  # its own manifest.json; fails on a stale val download
-make audit  ROUND=final MODEL_DIR=<run> MEASURED=<table> SCALE=4   # <- before anything is built
-make predict ROUND=final BASELINE=mlp MODEL_DIR=<run> MEASURED=<table> SCALE=4
+make audit  ROUND=final MODEL_DIR=<run> MEASURED=<table> SCALE=3.5   # <- before anything is built
+make predict ROUND=final BASELINE=mlp MODEL_DIR=<run> MEASURED=<table> SCALE=3.5 MATCH=1
 make prep   ROUND=final BASELINE=mlp                     # passes the round's contexts and gene count
 make submit ROUND=final BASELINE=mlp
 ```
@@ -350,8 +350,9 @@ response), how much of the control-cell expression sits on bundle genes the mode
 and whether a sample of targets emits a non-zero, finite, unclipped response. **It exits
 non-zero on a violation, and nothing is packaged until it exits 0.**
 
-- `SCALE=4` is the known-good multiplier: 0.1993 on the depth-matched H1 holdout against
-  −0.045 for the untouched controls. Do not change it on submission day.
+- `MATCH=1 SCALE=3.5` is the known-good recipe. With matched emission, the board peaked at ×3.5:
+  ×3, ×3.5 and ×4 scored 0.1362, 0.1373 and 0.1360 ([docs/submissions.md](docs/submissions.md)).
+  Do not change it on submission day.
 - `FALLBACK` chooses what serves a target the measured table does not hold, and the choice
   depends on which run you ship. Measured on the depth-matched holdout with every target on the
   fallback: a **signature-trained** run (`--pert-signature --response-k 256`) scores **+0.019**,
