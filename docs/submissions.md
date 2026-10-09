@@ -18,7 +18,7 @@ Overall is the mean of the six metric scores. Dates are local to the machine tha
 | 2026-09-20 | `ksOMZmmLnfG1tiJk7B42` | measured K562, ×3 | 0.0706 | 0.450 | 0 | −0.023 | −0.089 | 0.096 | −0.010 | 488 |
 | 2026-09-21 | `eYSz5GwlbwpS3KYOh63w` | measured + Orion, ×3 | 0.1202 | 0.474 | 0 | 0.102 | −0.012 | 0.161 | −0.004 | 317 |
 | 2026-09-28 | `vIOIeapfD1KymfEq5sTK` | measured + Orion, ×3, Jurkat line map | 0.0982 | 0.426 | 0 | 0.093 | −0.067 | 0.143 | −0.005 | 514 |
-| 2026-09-30 | not recorded | measured + Orion, ×4 | 0.1228 | | | | | | | |
+| 2026-09-30 | `w9X6hgSzmO251C5rgmSj` | measured + Orion, ×4 | 0.1228 | | | | | | | |
 | 2026-09-30 | `x14LC2z66ECwciA9J4hF` | measured + Orion, ×4, coherence 0.5 | 0.1209 | 0.491 | 0 | 0.076 | −0.005 | 0.169 | −0.005 | 476 |
 | 2026-10-07 | `lslKRlkxixDT3rpEiCde` | measured + Orion, ×4 (re-submission) | 0.1228 | 0.504 | 0 | 0.064 | 0.003 | 0.166 | −0.000 | 552 |
 | 2026-10-08 | `LRrPfXGujIpGi7XKm21I` | measured + Orion, ×2, matched emission | 0.1089 | 0.568 | 0.009 | 0.116 | −0.195 | 0.158 | −0.002 | 603 |
@@ -26,6 +26,6 @@ Overall is the mean of the six metric scores. Dates are local to the machine tha
 | 2026-10-09 | `mPPWm4OZLLgRiIAh9sPG` | **measured + Orion, ×3.5, matched emission (best)** | **0.1373** | 0.564 | 0 | 0.098 | −0.005 | 0.166 | 0.002 | 528 |
 | 2026-10-09 | `YO36lmWlNhVRdezjojw5` | measured + Orion, ×4, matched emission | 0.1360 | 0.564 | 0 | 0.076 | 0.001 | 0.173 | 0.003 | 540 |
 
-Two earlier entries carry no score here: an early `knockdown` upload
-(`WocEGz5j3ORI5JnYXpZm`), and the 2026-09-30 ×4 entry, whose id was not logged.
+An early `knockdown` upload (`WocEGz5j3ORI5JnYXpZm`) has no recorded score, and the 2026-09-30 ×4
+entry's per-metric scores were not logged.
 The rank is the rank at submission time, so it drifts as other teams submit.
