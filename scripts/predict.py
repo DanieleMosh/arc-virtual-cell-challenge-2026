@@ -43,6 +43,19 @@ def main() -> None:
         help="mlp: steer each block onto the context's control profile (no draw noise in its mean)",
     )
     parser.add_argument(
+        "--rank-scale",
+        type=float,
+        default=None,
+        help="mlp, with --match: move most cells by this scale for the rank test while the "
+        "block's mean stays at --scale",
+    )
+    parser.add_argument(
+        "--absorb",
+        type=float,
+        default=0.1,
+        help="mlp, with --rank-scale: fraction of cells that hold the block's mean at --scale",
+    )
+    parser.add_argument(
         "--fallback",
         choices=("model", "generic"),
         default="model",
@@ -82,6 +95,8 @@ def main() -> None:
             residual=args.residual,
             fallback=args.fallback,
             match=args.match,
+            rank_scale=args.rank_scale,
+            absorb=args.absorb,
         )
     else:
         perturb = BASELINES[args.baseline]

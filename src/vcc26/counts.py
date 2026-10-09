@@ -36,6 +36,8 @@ def resample(
     keep_library: bool = True,
     overdispersed: bool = True,
     target: np.ndarray | None = None,
+    rank_rate: np.ndarray | None = None,
+    absorb: float = 0.1,
 ) -> sp.csr_matrix:
     """Cells `x` [cells x genes, integer counts] with gene g's expected total scaled by rate[g].
 
@@ -55,7 +57,17 @@ def resample(
     the correction is a near-1 thinning or a small addition — so per-cell variance, and with it
     the rank test's behaviour on unmoved genes, is untouched. Genes the block never saw get
     their expected share added as Poisson counts.
+
+    `rank_rate` decouples the two things a single rate sets. The scorer's rank test sees each
+    cell, while every other metric sees only the block's mean. So every cell moves by
+    `rank_rate`, then each gene's top `absorb` fraction of cells (by that gene's count) takes
+    whatever counts bring the block's total back to `rate`'s goal. Those cells already outrank
+    the rest, so the test still calls genes at the larger shift while the mean lands at the
+    smaller one. A gene whose top cells hold less than its overshoot keeps part of it.
+    Requires `target`.
     """
+    if rank_rate is not None:
+        return _decoupled(x, rate, rng, keep_library, overdispersed, target, rank_rate, absorb)
     x = sp.csr_matrix(x, dtype=np.float32)
     rate = np.asarray(rate, dtype=np.float64)
     if target is None and np.all(np.abs(rate - 1) < UNCHANGED):
@@ -101,6 +113,43 @@ def resample(
             (fresh.data, missing[fresh.indices], fresh.indptr), shape=out.shape
         )
     out = sp.csr_matrix(out)
+    out.eliminate_zeros()
+    out.sort_indices()
+    return out
+
+
+def _decoupled(x, rate, rng, keep_library, overdispersed, target, rank_rate, absorb):
+    """`resample` with the rank test's shift (`rank_rate`) apart from the mean's (`rate`)."""
+    if target is None:
+        raise ValueError("rank_rate needs target: decoupling assumes a matched block")
+    if not 0 < absorb < 1:
+        raise ValueError(f"absorb must be in (0, 1), got {absorb}")
+    out = resample(x, rank_rate, rng, keep_library, overdispersed, target)
+    share = np.asarray(target, dtype=np.float64)
+    goal = np.asarray(rate, dtype=np.float64) * share / max(share.sum(), 1e-300)
+    if keep_library:
+        goal = goal / max(goal.sum(), 1e-300)
+    rest = goal * float(out.sum()) - np.asarray(out.sum(0)).ravel()
+    genes = np.flatnonzero(np.abs(rest) >= 1.0)
+    if not genes.size:
+        return out
+    # Each gene's own highest cells take the difference: they already outrank the rest, so
+    # adding to them or thinning them moves the mean while leaving the ranks nearly intact.
+    dense = out[:, genes].toarray()
+    k = max(1, int(round(absorb * dense.shape[0])))
+    top = np.argpartition(-dense, k - 1, axis=0)[:k]
+    cols = np.arange(genes.size)[None, :]
+    held = dense[top, cols]
+    total = held.sum(0)
+    weight = (held + 1.0) / (total + k)[None, :]
+    more = rest[genes] > 0
+    added = rng.poisson(np.where(more, rest[genes], 0.0)[None, :] * weight)
+    keep = np.where(more, 1.0, np.clip(1 + rest[genes] / np.maximum(total, 1e-12), 0.0, 1.0))
+    held = np.where(more[None, :], held + added, rng.binomial(held.astype(np.int64), keep))
+    dense[top, cols] = held
+    out = sp.csr_matrix(out, copy=True).tolil()
+    out[:, genes] = dense
+    out = sp.csr_matrix(out, dtype=np.float32)
     out.eliminate_zeros()
     out.sort_indices()
     return out

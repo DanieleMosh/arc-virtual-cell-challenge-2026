@@ -18,7 +18,7 @@ from scipy.stats import false_discovery_control, mannwhitneyu
 
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL, transfer
 from vcc26.bundle import Bundle
-from vcc26.counts import MAX_ABS_LFC, resample
+from vcc26.counts import MAX_ABS_LFC, rates, resample
 from vcc26.data import PseudobulkDataModule
 from vcc26.evaluate import (
     fold_of,
@@ -803,6 +803,65 @@ def check_matched_emission_removes_draw_noise_not_cell_noise(bundle: Bundle, tmp
     assert abs(a - b).nnz == 0, "target=None is not the old path"
 
 
+def check_decoupled_emission_moves_ranks_not_the_mean(bundle: Bundle, tmp: Path) -> None:
+    """`rank_rate` earns the rank test's calls of a large shift while the block's mean, which
+    every other metric reads, stays at the small one.
+
+    Compensating in a fixed set of cells fails: pushed to the extreme ranks, they cancel the
+    small rank shift of the rest, and the test calls nothing. Each gene's own top cells
+    already outrank the rest, so moving their counts leaves the ranks where they were.
+    """
+    rng = np.random.default_rng(41)
+    n_genes = 300
+    gene_mean = np.geomspace(0.05, 40, n_genes)
+    pop_rates = rng.gamma(2.0, 1 / 2.0, size=(6000, n_genes)) * gene_mean[None, :]
+    pop = sp.csr_matrix(rng.poisson(pop_rates).astype(np.float32))
+    target = np.asarray(pop.sum(0)).ravel()
+    share = target / target.sum()
+    lfc = np.zeros(n_genes)
+    lfc[200:250], lfc[250:] = 0.03, -0.03
+    ref = pop[rng.integers(pop.shape[0], size=2000)].toarray()
+
+    def emit(seed, scale, rank_scale=None):
+        block = pop[np.random.default_rng(seed).integers(pop.shape[0], size=400)]
+        rank = rates(lfc, rank_scale) if rank_scale is not None else None
+        out = resample(
+            block, rates(lfc, scale), np.random.default_rng(seed), target=target, rank_rate=rank
+        )
+        got = np.asarray(out.sum(0)).ravel()
+        shift = np.log((got / got.sum()) / share)
+        return out, block, shift[200:250].mean() - shift[:200].mean(), shift[250:].mean()
+
+    small, large, both = [], [], []
+    for seed in range(4):
+        small.append(called(emit(seed, 1.0)[0].toarray()[:, 200:], ref[:, 200:]))
+        large.append(called(emit(seed, 4.0)[0].toarray()[:, 200:], ref[:, 200:]))
+        out, block, up, down = emit(seed, 1.0, rank_scale=4.0)
+        both.append(called(out.toarray()[:, 200:], ref[:, 200:]))
+        assert 0 < up < 0.06 and -0.06 < down < 0, f"mean not at the small shift: {up}, {down}"
+    assert np.mean(both) > 0.7 * np.mean(large), (
+        f"calls: small {np.mean(small)}, large {np.mean(large)}, decoupled {np.mean(both)}"
+    )
+    assert np.mean(both) > np.mean(small) + 10, "decoupling did not earn the large shift's calls"
+
+    # integer counts, library kept, unmoved genes not made significant
+    assert np.array_equal(out.data, np.rint(out.data)), "fractional counts"
+    assert abs(out.sum() / block.sum() - 1) < 0.02, "the library drifted"
+    assert called(out.toarray()[:, :200], ref[:, :200]) <= 2, "decoupling manufactured calls"
+
+    # without rank_rate it is the matched path, byte for byte; without target it refuses
+    block = pop[:400]
+    a = resample(block, rates(lfc, 2.0), np.random.default_rng(3), target=target)
+    b = resample(block, rates(lfc, 2.0), np.random.default_rng(3), target=target, rank_rate=None)
+    assert abs(a - b).nnz == 0, "rank_rate=None is not the matched path"
+    try:
+        resample(block, rates(lfc, 1.0), np.random.default_rng(3), rank_rate=rates(lfc, 4.0))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("rank_rate without target must refuse")
+
+
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
     """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
     # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
@@ -1238,6 +1297,7 @@ def check_resample_keeps_the_noise(bundle: Bundle, tmp: Path) -> None:
 CHECKS = (
     check_resample_keeps_the_noise,
     check_matched_emission_removes_draw_noise_not_cell_noise,
+    check_decoupled_emission_moves_ranks_not_the_mean,
     check_control_is_identity,
     check_prep_is_told_the_rounds_contexts,
     check_knockdown_touches_only_the_target,
