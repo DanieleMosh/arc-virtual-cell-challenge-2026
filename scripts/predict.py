@@ -56,6 +56,13 @@ def main() -> None:
         help="mlp, with --rank-scale: fraction of cells that hold the block's mean at --scale",
     )
     parser.add_argument(
+        "--mean-coherence",
+        type=float,
+        default=0.0,
+        help="mlp, with --rank-scale: shrink each gene of the block mean by the sources' "
+        "disagreement (0 = off); the rank test keeps the raw response",
+    )
+    parser.add_argument(
         "--fallback",
         choices=("model", "generic"),
         default="model",
@@ -97,6 +104,7 @@ def main() -> None:
             match=args.match,
             rank_scale=args.rank_scale,
             absorb=args.absorb,
+            mean_coherence=args.mean_coherence,
         )
     else:
         perturb = BASELINES[args.baseline]

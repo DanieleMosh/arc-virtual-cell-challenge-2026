@@ -12,6 +12,8 @@ targets the run cannot featurise, keep the generic response.
 carries the predicted shift without the sampling error of its own random draw.
 `rank_scale` (with `match`) moves most cells by that scale while an `absorb` fraction holds the
 block's mean at `scale`: the rank test sees the one, every mean-based metric the other.
+`mean_coherence` shrinks each gene of that mean by how much the measured sources disagree on it
+(`vcc26.evaluate.shrink_by_agreement`), leaving the rank test's response raw.
 `fallback` chooses what serves a target the measured table lacks; `audit` counts which
 branch every target takes and what the bundle's gene axis costs.
 
@@ -67,6 +69,7 @@ class Predictor:
         match: bool = False,
         rank_scale: float | None = None,
         absorb: float = 0.1,
+        mean_coherence: float = 0.0,
     ):
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -86,6 +89,13 @@ class Predictor:
         if measured is not None and measured.genes != self.model_genes:
             raise ValueError("the measured table is not on the run's gene axis")
         self.responses = Measured(measured, residual) if measured is not None else None
+        # the block mean's response when the sources' disagreement is shrunk out of it; the
+        # rank test keeps the raw one (`rank_scale`), so only the mean-based metrics see this
+        self.mean_responses = (
+            Measured(measured, residual, mean_coherence)
+            if measured is not None and mean_coherence > 0
+            else None
+        )
         self.known = self.responses.targets if self.responses is not None else set()
 
         if fallback not in ("model", "generic"):
@@ -169,21 +179,29 @@ class Predictor:
             "on_axis": int(self.present.sum()),
         }
 
+    def _lfc(self, response: np.ndarray, gene_idx: int | None) -> np.ndarray:
+        """A model-axis response on the bundle's gene axis, the target's own gene left at 0."""
+        lfc = np.zeros(len(self.genes))
+        lfc[self.cols[self.present]] = response[self.present]
+        if gene_idx is not None:
+            lfc[gene_idx] = 0.0
+        return lfc
+
     def __call__(self, x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
         target = self.genes[gene_idx] if gene_idx is not None else None
         total = max(float(x.sum()), 1.0)
         on_target = float(x[:, gene_idx].sum()) if gene_idx is not None else 0.0
-        lfc = np.zeros(len(self.genes))
-        response = self.response(target, np.log1p(TARGET_SUM * on_target / total))
-        lfc[self.cols[self.present]] = response[self.present]
-        if gene_idx is not None:
-            lfc[gene_idx] = 0.0
+        expression = np.log1p(TARGET_SUM * on_target / total)
+        lfc = self._lfc(self.response(target, expression), gene_idx)
+        mean = lfc
+        if self.mean_responses is not None and target in self.known:
+            mean = self._lfc(self.mean_responses.get(target), gene_idx)
         if self.match and self.population is None:
             raise RuntimeError("match needs enter(context, controls) before the first block")
         target = self.population if self.match else None
         rank = rates(lfc, self.rank_scale) if self.rank_scale is not None else None
         out = resample(
-            x, rates(lfc, self.scale), self.rng, target=target, rank_rate=rank, absorb=self.absorb
+            x, rates(mean, self.scale), self.rng, target=target, rank_rate=rank, absorb=self.absorb
         )
         if gene_idx is None:
             return out

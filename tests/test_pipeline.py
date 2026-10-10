@@ -21,6 +21,7 @@ from vcc26.bundle import Bundle
 from vcc26.counts import MAX_ABS_LFC, rates, resample
 from vcc26.data import PseudobulkDataModule
 from vcc26.evaluate import (
+    Measured,
     fold_of,
     folds,
     predict_generic,
@@ -862,6 +863,70 @@ def check_decoupled_emission_moves_ranks_not_the_mean(bundle: Bundle, tmp: Path)
         raise AssertionError("rank_rate without target must refuse")
 
 
+def check_mean_coherence_shrinks_the_mean_and_leaves_the_ranks(bundle: Bundle, tmp: Path) -> None:
+    """Three screens of one knockdown: a gene they agree on survives, one they contradict is
+    shrunk — in the block mean only. The rank test's response stays raw.
+
+    Shrinking the whole response lost on the board (#60): the rank test's calls went with the
+    noise. Decoupled emission serves the rank test and the mean separately, so the shrinkage
+    can now reach nmae/mse/pds without touching fid/jac/reach. Off by default, byte for byte.
+    """
+    genes = bundle.genes
+    n = len(genes)
+    ctrl = np.full(n, 4.0, dtype=np.float32)
+    # counts per 10k chosen so `lfc()` gives +1 / -1 (control 4, EPS 1: 5*e-1 and 5/e-1)
+    up, down = 5 * np.e - 1, 5 / np.e - 1
+    rows = np.full((3, n), 4.0, dtype=np.float32)
+    rows[:, 0] = [up, up, up]  # agree: all +1
+    rows[:, 1] = [up, down, up]  # contradict: +1, -1, +1
+    rows[:, 2] = [up, up, 4.0]  # partial: +1, +1, 0
+    target = genes[-1]
+    table = PseudobulkTable(
+        genes=genes,
+        contexts=["s1", "s2", "s3"],
+        target=np.array([target] * 3),
+        context=np.array([0, 1, 2]),
+        mean=rows,
+        control=np.stack([ctrl] * 3),
+        n_cells=np.array([100, 100, 100]),
+        measured=np.ones((3, n), dtype=bool),
+    )
+    plain = Measured(table).get(target)
+    assert abs(plain[0] - 1.0) < 1e-5 and abs(plain[1] - 1 / 3) < 1e-5, "plain mean is wrong"
+    shrunk = Measured(table, coherence=1.0).get(target)
+    assert abs(shrunk[0] - plain[0]) < 1e-6, "a gene the sources agree on was shrunk"
+    # m = 1/3, across-source var = 4/3, se2 = 4/9: w = (1/9) / (1/9 + 4/9) = 0.2, a 5x shrink
+    assert abs(shrunk[1] - 0.2 * plain[1]) < 1e-5, f"a contradicted gene kept {shrunk[1]}"
+    assert 0.5 * plain[2] < shrunk[2] < plain[2], f"partial agreement should shrink: {shrunk[2]}"
+    assert np.allclose(shrunk[3:], plain[3:]), "an unmoved gene changed"
+    single = table.rows(np.array([True, False, False]))
+    assert np.allclose(Measured(single, coherence=1.0).get(target), Measured(single).get(target))
+
+    # in the predictor: the mean path is shrunk, the rank path is not, and 0 is today's cells
+    table_path, esm_path = planted_files(tmp, genes=genes)
+    data = PseudobulkDataModule(table_path, esm_path, fold=None, batch_size=32)
+    model = DeltaMLP(4, n, hidden=16, rank=4, dropout=0.0)
+    fit(model, data, tmp / "runs", "coh", max_steps=20)
+    run = tmp / "runs" / "coh"
+    controls = sp.csr_matrix(bundle.load_controls("A").X)
+    kw = dict(measured=table, seed=SEED, match=True, rank_scale=4.0, scale=1.0)
+    raw = Predictor(run, genes, **kw)
+    coh = Predictor(run, genes, mean_coherence=1.0, **kw)
+    assert raw.mean_responses is None and coh.mean_responses is not None
+    assert np.array_equal(coh.response(target, 1.0), raw.response(target, 1.0)), (
+        "the rank path's response was shrunk"
+    )
+    assert abs(coh.mean_responses.get(target)[1] - 0.2 * plain[1]) < 1e-5, "mean path not shrunk"
+    for p in (raw, coh):
+        p.enter("A", controls)
+    idx = genes.index(target)
+    a, b = raw(controls, idx), coh(controls, idx)
+    assert abs(a - b).nnz > 0, "shrinking the mean changed no cell"
+    zero = Predictor(run, genes, mean_coherence=0.0, **kw)
+    zero.enter("A", controls)
+    assert abs(zero(controls, idx) - a).nnz == 0, "0 is not off"
+
+
 def check_replogle_bulk_lands_on_the_model_axis(bundle: Bundle, tmp: Path) -> None:
     """A published pseudobulk file: guides merged by cells, symbols mapped, gaps flagged."""
     # Mean UMI per cell; the file measures four of the six genes, one symbol twice (summed),
@@ -1298,6 +1363,7 @@ CHECKS = (
     check_resample_keeps_the_noise,
     check_matched_emission_removes_draw_noise_not_cell_noise,
     check_decoupled_emission_moves_ranks_not_the_mean,
+    check_mean_coherence_shrinks_the_mean_and_leaves_the_ranks,
     check_control_is_identity,
     check_prep_is_told_the_rounds_contexts,
     check_knockdown_touches_only_the_target,

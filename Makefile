@@ -30,13 +30,16 @@ MATCH ?=
 # ABSORB fraction of cells holds the block's mean at SCALE
 RANK_SCALE ?=
 ABSORB ?= 0.1
+# mlp, with RANK_SCALE: shrink each gene of the block mean by the sources' disagreement
+MEAN_COHERENCE ?=
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
            $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
            $(if $(strip $(RESIDUAL)),--residual) \
            $(if $(filter-out model,$(FALLBACK)),--fallback $(FALLBACK)) \
            $(if $(strip $(MATCH)),--match) \
-           $(if $(strip $(RANK_SCALE)),--rank-scale $(strip $(RANK_SCALE)) --absorb $(ABSORB))
+           $(if $(strip $(RANK_SCALE)),--rank-scale $(strip $(RANK_SCALE)) --absorb $(ABSORB)) \
+           $(if $(strip $(MEAN_COHERENCE)),--mean-coherence $(strip $(MEAN_COHERENCE)))
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it
