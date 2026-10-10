@@ -76,9 +76,11 @@ setup: ## Install the environment, the vcc CLI and the cell-eval2 scorer
 
 # Rounds keep separate directories: the final bundle (Oct 22) ships its own
 # gene_names.csv / pert_counts.csv, which would collide in a flat data/.
-data: ## Download and unpack the validation controls bundle (requires `vcc login`)
+# The dataset id, from `vcc datasets list`; the final bundle gets its own when it is released
+DATASET ?= controls
+data: ## Download and unpack the round's controls bundle (requires `vcc login`)
 	mkdir -p $(DATA)
-	vcc datasets download controls -d $(DATA)
+	vcc datasets download $(DATASET) -d $(DATA)
 	cd $(DATA) && unzip -o "*.zip"
 
 verify: ## Sanity-check the downloaded bundle

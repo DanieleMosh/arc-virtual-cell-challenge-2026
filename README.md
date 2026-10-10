@@ -335,7 +335,7 @@ a shuffled gene list with genes dropped and added, and a panel mixing measured, 
 off-axis targets.
 
 ```sh
-make data   ROUND=final                                  # -> data/final/
+make data   ROUND=final DATASET=<id from `vcc datasets list`>   # -> data/final/
 make verify ROUND=final                                  # its own manifest.json; fails on a stale val download
 make audit  ROUND=final MODEL_DIR=<run> MEASURED=<table> SCALE=1.5   # <- before anything is built
 make predict ROUND=final BASELINE=mlp MODEL_DIR=<run> MEASURED=<table> SCALE=1.5 MATCH=1 RANK_SCALE=5
@@ -358,8 +358,9 @@ non-zero on a violation, and nothing is packaged until it exits 0.**
   depends on which run you ship. Measured on the depth-matched holdout with every target on the
   fallback: a **signature-trained** run (`--pert-signature --response-k 256`) scores **+0.019**,
   the shared generic response −0.034, untouched controls −0.045, and a sequence-only run −0.049.
-  So ship a signature-trained run and keep the default `FALLBACK=model`; use `generic` only if no
-  such run is available. Expect a handful of affected targets: K562 GWPS alone covers 272/300
+  So ship a signature-trained run (`run.toml` says `pert_signature = true`; its `features.npz`
+  carries the signatures, and `Predictor.features` reads them) and keep the default
+  `FALLBACK=model`; use `generic` only if no such run is available. Expect a handful of affected targets: K562 GWPS alone covers 272/300
   validation targets, and with the two Orion screens it was 300/300. `make audit` prints the
   policy in force and names the affected symbols.
 - **Record every submission in [docs/submissions.md](docs/submissions.md).** The leaderboard
