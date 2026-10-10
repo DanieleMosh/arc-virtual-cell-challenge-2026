@@ -337,8 +337,8 @@ off-axis targets.
 ```sh
 make data   ROUND=final                                  # -> data/final/
 make verify ROUND=final                                  # its own manifest.json; fails on a stale val download
-make audit  ROUND=final MODEL_DIR=<run> MEASURED=<table> SCALE=3.5   # <- before anything is built
-make predict ROUND=final BASELINE=mlp MODEL_DIR=<run> MEASURED=<table> SCALE=3.5 MATCH=1
+make audit  ROUND=final MODEL_DIR=<run> MEASURED=<table> SCALE=1.5   # <- before anything is built
+make predict ROUND=final BASELINE=mlp MODEL_DIR=<run> MEASURED=<table> SCALE=1.5 MATCH=1 RANK_SCALE=5
 make prep   ROUND=final BASELINE=mlp                     # passes the round's contexts and gene count
 make submit ROUND=final BASELINE=mlp
 ```
@@ -350,9 +350,10 @@ response), how much of the control-cell expression sits on bundle genes the mode
 and whether a sample of targets emits a non-zero, finite, unclipped response. **It exits
 non-zero on a violation, and nothing is packaged until it exits 0.**
 
-- `MATCH=1 SCALE=3.5` is the known-good recipe. With matched emission, the board peaked at ×3.5:
-  ×3, ×3.5 and ×4 scored 0.1362, 0.1373 and 0.1360 ([docs/submissions.md](docs/submissions.md)).
-  Do not change it on submission day.
+- `MATCH=1 SCALE=1.5 RANK_SCALE=5` (absorb 0.1) is the known-good recipe: decoupled emission,
+  0.1580 on the board against 0.1373 for matched ×3.5 ([docs/submissions.md](docs/submissions.md)).
+  `SCALE` is the block mean the expression metrics read; `RANK_SCALE` is the per-cell shift the
+  rank test reads. Do not change them on submission day.
 - `FALLBACK` chooses what serves a target the measured table does not hold, and the choice
   depends on which run you ship. Measured on the depth-matched holdout with every target on the
   fallback: a **signature-trained** run (`--pert-signature --response-k 256`) scores **+0.019**,
@@ -377,7 +378,7 @@ non-zero on a violation, and nothing is packaged until it exits 0.**
 | off-axis expression mass > 5% | the bundle ships genes the model's axis lacks, so they keep their control value | rebuild the table on the bundle's axis (`make pseudobulk ROUND=final`) |
 | a target emits an all-zero response | wrong checkpoint, zeroed generic, or an empty axis intersection | check `MODEL_DIR`/`CKPT` and that `genes.txt` overlaps `gene_names.csv`; **do not submit** |
 | measured coverage < 80% | the panel's symbols miss the sources' (symbol drift), not new biology | diff the panel against the table's targets; rebuild with the round's `pert_counts.csv` |
-| clipped > 2% | responses rail at `MAX_ABS_LFC` (3.0) at this scale | leave `SCALE=4`; a railing response is a table bug |
+| clipped > 2% | responses rail at `MAX_ABS_LFC` (3.0) at this scale | leave the scales; a railing response is a table bug |
 | `make verify` says partition `val` | a stale validation download | `rm -rf data/final && make data ROUND=final` |
 
 ### Rehearsing the unmeasured path
@@ -389,7 +390,7 @@ build a table that deliberately omits the holdout's panel:
 make holdout HOLDOUT=hepg2 UMI_PER_CELL=20100
 make pseudobulk PSEUDOBULK=models/pseudobulk/support-unseen-hepg2.npz ROUND=holdout-hepg2 UNSEEN=1
 make predict ROUND=holdout-hepg2 BASELINE=mlp MODEL_DIR=<run> \
-     MEASURED=models/pseudobulk/support-unseen-hepg2.npz SCALE=4 FALLBACK=generic \
+     MEASURED=models/pseudobulk/support-unseen-hepg2.npz SCALE=1.5 MATCH=1 RANK_SCALE=5 FALLBACK=generic \
      PRED=predictions/holdout-hepg2/unseen-generic
 # ... the same with FALLBACK=model, plus BASELINE=control, then `make score` and `make review`
 ```
