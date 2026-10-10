@@ -3,7 +3,8 @@
 `<run>/checkpoints/final.ckpt` and, with a validation fold, `best.ckpt` (by `val_pearson`);
 `<run>/version_0/metrics.csv`; and what prediction needs without the training data:
 `genes.txt` (the model's gene axis), `generic.npy` (the mean response the residual rides on),
-`features.npz` (the reduced ESM-2 table, so any gene symbol can be predicted) and `run.toml`.
+`features.npz` (the reduced ESM-2 table, so any gene symbol can be predicted, and the target
+signatures when the run used them) and `run.toml`.
 Runs on CUDA when there is one; MLflow tracks the run when `MLFLOW_TRACKING_URI` is set.
 """
 
@@ -37,7 +38,11 @@ def save_run(run_dir: Path, data: PseudobulkDataModule, settings: dict) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "genes.txt").write_text("\n".join(data.genes) + "\n")
     np.save(run_dir / "generic.npy", data.generic)
-    np.savez_compressed(run_dir / "features.npz", names=np.array(data.esm_names), esm=data.esm)
+    arrays = {"names": np.array(data.esm_names), "esm": data.esm}
+    if data.target_signature:  # what the model was told about a target's effect elsewhere
+        arrays["signature_names"] = np.array(list(data.target_signature))
+        arrays["signature"] = np.stack(list(data.target_signature.values()))
+    np.savez_compressed(run_dir / "features.npz", **arrays)
     lines = [f"{k} = {toml_value(v)}" for k, v in settings.items()]
     (run_dir / "run.toml").write_text("\n".join(lines) + "\n")
 
