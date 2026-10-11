@@ -154,10 +154,19 @@ orion: ## Pseudobulk X-Atlas/Orion's two genome-wide screens into $(ORION)
 	for line in HCT116 HEK293T; do uv run --extra state scripts/build_orion_bulk.py $$line \
 		--genes $(SUPPORT_SET)/gene_names.csv -o $(ORION)/$${line}_orion_bulk_01.h5ad; done
 
-# With the Replogle, X-Atlas and Nadig files present, the table includes them (and says how many
-# of the round's targets it then measures); without, it is the support set alone.
+# KOLF2.1J iPSC perturbation atlas (Nourreddine et al. 2026, CC BY 4.0): 11,687 expressed genes
+# knocked down in 2.66M cells, streamed from Figshare by range requests (93 GB pass through,
+# nothing stays but the pseudobulk) — about an hour on a 25 MB/s link, resumable.
+KOLF ?= data/kolf
+KOLF_BULK = KOLF_ipsc_bulk_01
+kolf: ## Pseudobulk the KOLF2.1J iPSC genome-scale screen into $(KOLF)
+	uv run scripts/build_kolf_bulk.py --genes $(SUPPORT_SET)/gene_names.csv -o $(KOLF)/$(KOLF_BULK).h5ad
+
+# With the Replogle, X-Atlas, KOLF and Nadig files present, the table includes them (and says how
+# many of the round's targets it then measures); without, it is the support set alone.
 BULK_FILES = $(wildcard $(addsuffix .h5ad,$(addprefix $(REPLOGLE)/,$(REPLOGLE_BULK)))) \
-             $(wildcard $(addsuffix .h5ad,$(addprefix $(ORION)/,$(ORION_BULK))))
+             $(wildcard $(addsuffix .h5ad,$(addprefix $(ORION)/,$(ORION_BULK)))) \
+             $(wildcard $(addsuffix .h5ad,$(addprefix $(KOLF)/,$(KOLF_BULK))))
 SCREEN_FILES = $(wildcard $(addsuffix .h5ad,$(addprefix $(NADIG)/,$(NADIG_SCREENS))))
 pseudobulk: ## Build the pseudobulk response table into $(PSEUDOBULK)
 	uv run scripts/build_pseudobulk.py \
