@@ -326,9 +326,11 @@ def main() -> None:
         for cid, part, totals, seconds in pool.map(chunk_sums, jobs, chunksize=1):
             j0, j1 = chunks[cid]
             # var.total_counts predates the file's last cell filter: every column sums to about
-            # 98% of it, never more.
+            # 98% of it, never more. Rare genes can lose a larger share by chance (LINC02198:
+            # 22 of 26), so the lower bound also allows a few standard deviations of counts.
             expected = var_totals[j0:j1]
-            bad = (totals > expected + 0.5) | (totals < 0.9 * expected - 1.0)
+            slack = np.maximum(0.1 * expected, 5.0 * np.sqrt(expected) + 2.0)
+            bad = (totals > expected + 0.5) | (totals < expected - slack)
             if bad.any():
                 worst = int(np.flatnonzero(bad)[0])
                 raise RuntimeError(
