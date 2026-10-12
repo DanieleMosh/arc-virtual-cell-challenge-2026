@@ -38,7 +38,7 @@ def generic(train: PseudobulkTable) -> np.ndarray:
     """[genes] the response every knockdown shares: contexts weigh equally, over measured genes."""
     per_context = context_generic(train)
     seen = np.isin(np.arange(len(train.contexts)), train.context)
-    weight = (train.measured & seen[:, None]).astype(float)
+    weight = ((train.measured > 0) & seen[:, None]).astype(float)
     return (per_context * weight).sum(0) / np.maximum(weight.sum(0), 1)
 
 
