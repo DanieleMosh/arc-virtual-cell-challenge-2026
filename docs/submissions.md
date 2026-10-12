@@ -27,6 +27,7 @@ Overall is the mean of the six metric scores. Dates are local to the machine tha
 | 2026-10-09 | `YO36lmWlNhVRdezjojw5` | measured + Orion, ×4, matched emission | 0.1360 | 0.564 | 0 | 0.076 | 0.001 | 0.173 | 0.003 | 540 |
 | 2026-10-10 | `O0xWtQSznmqC6SRWZUnI` | **decoupled: cells ×5, mean ×1.5, absorb 0.1 (best)** | **0.1580** | 0.565 | 0.118 | 0.095 | −0.001 | 0.169 | 0.003 | 431 |
 | 2026-10-10 | `PjmgVu723LFwbmYUoQD8` | decoupled: cells ×5, mean ×2, absorb 0.1 | 0.1423 | 0.568 | 0.006 | 0.100 | 0.002 | 0.175 | 0.003 | 509 |
+| 2026-10-12 | `fpofYlXikmINygk7v7Pq` | decoupled ×5 / ×1.5 / 0.1 + KOLF2.1J iPSC atlas as a ninth source (probe) | 0.1516 | 0.551 | 0.103 | 0.095 | −0.004 | 0.163 | 0.002 | 511 |
 
 An early `knockdown` upload (`WocEGz5j3ORI5JnYXpZm`) has no recorded score, and the 2026-09-30 ×4
 entry's per-metric scores were not logged.
