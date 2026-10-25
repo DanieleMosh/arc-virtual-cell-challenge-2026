@@ -31,6 +31,16 @@ Overall is the mean of the six metric scores. Dates are local to the machine tha
 | 2026-10-16 | `SdCgDHP9YtnivLyO2hf1` | decoupled ×5 / ×1.5 / absorb 0.15 (holdout tie-breaker) | 0.1573 | 0.568 | 0.113 | 0.097 | −0.004 | 0.168 | 0.003 | 465 |
 | 2026-10-16 | `sULccncirww9jYJwBGQG` | **decoupled: cells ×5.5, mean ×1.5, absorb 0.1 (holdout tie-breaker; highest board score, within noise of ×5)** | **0.1589** | 0.564 | 0.122 | 0.089 | 0.002 | 0.172 | 0.003 | 455 |
 
+
+## Final phase (contexts D/E/F, partition `test`, panel `vcc2026-test-1`)
+
+Scores are hidden until the winners are announced, and only the team's **last** final entry is
+judged, so nothing may be submitted after the row below.
+
+| date | entry | recipe | audit |
+|---|---|---|---|
+| 2026-10-25 | `weyHKXGgpFBVVztGTpDs` | **decoupled: cells ×5, mean ×1.5, absorb 0.1; eight-source Orion table; signature-run fallback (`dec-r5-m1.5`)** | 298/300 measured, 2 model (ANG, DPY30), off-axis mass 0.82%, clipped 0%; status published |
+
 An early `knockdown` upload (`WocEGz5j3ORI5JnYXpZm`) has no recorded score, and the 2026-09-30 ×4
 entry's per-metric scores were not logged.
 The rank is the rank at submission time, so it drifts as other teams submit.
