@@ -367,8 +367,17 @@ non-zero on a violation, and nothing is packaged until it exits 0.**
   displays only a team's *latest* entry, and `vcc status` answers only for that one, so the
   file is the history. Never spend a slot re-submitting an old recipe just to change what the
   board displays.
-- **Two submissions per UTC day**, final deadline **Nov 5**. Budget one for the known-good
-  recipe and hold one in reserve.
+- **Two submissions per UTC day**, final deadline **Nov 5 23:59 UTC** (`vcc whoami` prints it).
+  **Only the team's last final entry is judged**, and no score is shown, so submit the known-good
+  recipe once and submit nothing after it — a probe or a `vcc sample` would replace it. The final
+  phase needs `vcc` ≥ 0.3.0 (`uv tool upgrade vcc-cli`): an older `prep` does not record the
+  contexts and the file fails only at scoring.
+- **Replacing the recipe without a leaderboard.** The local holdouts are the only feedback, and a
+  swap is a one-way bet on the judged entry. A candidate replaces `dec-r5-m1.5` only if, on the
+  Jurkat-panel holdout at the round's depth (20k UMI), its paired six-metric gain is above
+  **+0.01** with the bootstrap interval clear of zero, and the H1 round-like holdout agrees in
+  sign. Change one thing at a time; a tie or a smaller gain keeps the incumbent. The Jurkat
+  panel is the proxy to trust: when the two holdouts disagreed, the board sided with it.
 - The round's `pert_counts.csv` carries only `target_gene`; `Bundle.load` defaults to 400 cells
   per perturbation, so nothing downstream may assume an `n_cells` column.
 
