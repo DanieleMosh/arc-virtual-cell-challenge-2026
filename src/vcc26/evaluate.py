@@ -78,22 +78,45 @@ class Measured:
     source's, the shared part is what would be transferred wrongly for every target.
     """
 
-    def __init__(self, train: PseudobulkTable, residual: bool = False):
+    def __init__(
+        self,
+        train: PseudobulkTable,
+        residual: bool = False,
+        aggregate: str = "mean",
+        cell_weight: float | None = None,
+    ):
+        if aggregate not in ("mean", "median"):
+            raise ValueError(f"aggregate must be 'mean' or 'median', not {aggregate!r}")
         self.generic = generic(train)
         self.targets = set(train.target)
         self._lfc, self._mask, self._target = train.lfc(), train.mask(), train.target
+        self.aggregate = aggregate
+        # a source's row weighs n / (n + cell_weight) of its cells: a 40-cell pseudobulk is a
+        # noisier read of the response than a 1,000-cell one, and the flat mean lets it vote alike
+        self._cells = (
+            train.n_cells / (train.n_cells + cell_weight) if cell_weight is not None else None
+        )
         if residual:
             self._lfc = self._lfc - context_generic(train)[train.context]
             self.generic = np.zeros_like(self.generic)
 
     def get(self, target: str) -> np.ndarray:
-        """The target's mean measured fold change, the generic where no context measures a gene."""
+        """The target's measured fold change combined over the contexts that hold it (the mean,
+        or the median of the measured ones), the generic where no context measures a gene."""
         seen = self._target == target
         if not seen.any():
             return self.generic
         weight = self._mask[seen].astype(float)
-        mean = (self._lfc[seen] * weight).sum(0) / np.maximum(weight.sum(0), 1)
-        return np.where(weight.sum(0) > 0, mean, self.generic)
+        if self._cells is not None:
+            weight = weight * self._cells[seen][:, None]
+        if self.aggregate == "median":
+            values = np.where(self._mask[seen], self._lfc[seen], np.nan)
+            with np.errstate(all="ignore"):
+                combined = np.nanmedian(values, axis=0)
+            combined = np.nan_to_num(combined)
+        else:
+            combined = (self._lfc[seen] * weight).sum(0) / np.maximum(weight.sum(0), 1e-12)
+        return np.where(weight.sum(0) > 0, combined, self.generic)
 
 
 def predict_signature(train: PseudobulkTable, targets: np.ndarray) -> np.ndarray:
