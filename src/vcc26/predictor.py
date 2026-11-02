@@ -67,6 +67,9 @@ class Predictor:
         match: bool = False,
         rank_scale: float | None = None,
         absorb: float = 0.1,
+        aggregate: str = "mean",
+        cell_weight: float | None = None,
+        rank_top_k: int | None = None,
     ):
         run_dir = Path(run_dir)
         device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -91,7 +94,11 @@ class Predictor:
             self.no_signature = np.zeros(features["signature"].shape[1], dtype=np.float32)
         if measured is not None and measured.genes != self.model_genes:
             raise ValueError("the measured table is not on the run's gene axis")
-        self.responses = Measured(measured, residual) if measured is not None else None
+        self.responses = (
+            Measured(measured, residual, aggregate=aggregate, cell_weight=cell_weight)
+            if measured is not None
+            else None
+        )
         self.known = self.responses.targets if self.responses is not None else set()
 
         if fallback not in ("model", "generic"):
@@ -101,6 +108,9 @@ class Predictor:
         if rank_scale is not None and not match:
             raise ValueError("rank_scale needs match: decoupling assumes a matched block")
         self.rank_scale, self.absorb = rank_scale, absorb
+        if rank_top_k is not None and rank_scale is None:
+            raise ValueError("rank_top_k needs rank_scale: it sparsifies the rank path only")
+        self.rank_top_k = rank_top_k
         self.population: np.ndarray | None = None  # [bundle genes], set by `enter`
         self.genes, self.scale = genes, scale
         self.cols = gene_columns(self.model_genes, genes)
@@ -183,6 +193,18 @@ class Predictor:
             "on_axis": int(self.present.sum()),
         }
 
+    def rank_lfc(self, lfc: np.ndarray) -> np.ndarray:
+        """The shift the rank path moves cells by: the full response, or with `rank_top_k` only
+        its k largest |lfc| genes (the rest stay at the control, so the test is asked to call
+        the genes the sources agree are moved, not the long tail of transferred noise). The
+        mean path is untouched either way."""
+        if self.rank_top_k is None or self.rank_top_k >= np.count_nonzero(lfc):
+            return lfc
+        keep = np.argpartition(-np.abs(lfc), self.rank_top_k - 1)[: self.rank_top_k]
+        sparse = np.zeros_like(lfc)
+        sparse[keep] = lfc[keep]
+        return sparse
+
     def __call__(self, x: sp.csr_matrix, gene_idx: int | None) -> sp.csr_matrix:
         target = self.genes[gene_idx] if gene_idx is not None else None
         total = max(float(x.sum()), 1.0)
@@ -195,7 +217,7 @@ class Predictor:
         if self.match and self.population is None:
             raise RuntimeError("match needs enter(context, controls) before the first block")
         target = self.population if self.match else None
-        rank = rates(lfc, self.rank_scale) if self.rank_scale is not None else None
+        rank = rates(self.rank_lfc(lfc), self.rank_scale) if self.rank_scale is not None else None
         out = resample(
             x, rates(lfc, self.scale), self.rng, target=target, rank_rate=rank, absorb=self.absorb
         )

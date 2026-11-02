@@ -30,13 +30,22 @@ MATCH ?=
 # ABSORB fraction of cells holds the block's mean at SCALE
 RANK_SCALE ?=
 ABSORB ?= 0.1
+# mlp, with MEASURED: how a target's sources are combined (mean | median), and an optional
+# per-row weight n / (n + CELL_WEIGHT) by the source pseudobulk's cell count
+AGGREGATE ?=
+CELL_WEIGHT ?=
+# mlp, with RANK_SCALE: move only the k largest |lfc| genes on the rank path
+RANK_TOP_K ?=
 MLP_ARGS = $(if $(filter mlp,$(BASELINE)),--run $(MODEL_DIR)) \
            $(if $(filter mlp,$(BASELINE)),$(if $(filter file,$(origin CKPT)),,--checkpoint $(CKPT))) \
            $(if $(strip $(MEASURED)),--measured $(strip $(MEASURED))) \
            $(if $(strip $(RESIDUAL)),--residual) \
            $(if $(filter-out model,$(FALLBACK)),--fallback $(FALLBACK)) \
            $(if $(strip $(MATCH)),--match) \
-           $(if $(strip $(RANK_SCALE)),--rank-scale $(strip $(RANK_SCALE)) --absorb $(ABSORB))
+           $(if $(strip $(RANK_SCALE)),--rank-scale $(strip $(RANK_SCALE)) --absorb $(ABSORB)) \
+           $(if $(strip $(AGGREGATE)),--aggregate $(strip $(AGGREGATE))) \
+           $(if $(strip $(CELL_WEIGHT)),--cell-weight $(strip $(CELL_WEIGHT))) \
+           $(if $(strip $(RANK_TOP_K)),--rank-top-k $(strip $(RANK_TOP_K)))
 # direct: model output as-is | delta: control + model(target) - model(control)
 MODE ?= direct
 # test-time fine-tuning epochs on each context's controls before predicting it

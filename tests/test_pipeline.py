@@ -21,6 +21,7 @@ from vcc26.bundle import Bundle
 from vcc26.counts import MAX_ABS_LFC, rates, resample
 from vcc26.data import PseudobulkDataModule
 from vcc26.evaluate import (
+    Measured,
     fold_of,
     folds,
     predict_generic,
@@ -1409,6 +1410,60 @@ def check_resample_keeps_the_noise(bundle: Bundle, tmp: Path) -> None:
     assert abs(resample(od, planted, rng, False).sum(0) / od.sum(0) - planted).mean() < 0.05
 
 
+def check_measured_aggregation_and_rank_sparsity(bundle: Bundle, tmp: Path) -> None:
+    """`Measured` can combine a target's sources by median or by cell-count weight, and the
+    predictor can move only the k largest |lfc| genes on the rank path; the defaults are the
+    flat mean and the full response, byte for byte."""
+    genes = ["g0", "g1", "g2", "g3"]
+    control = np.full((3, 4), 100.0)
+    # three sources measure target T: two agree (+0.1 on g0), one is a wild outlier (+2.0)
+    mean = control[[0, 1, 2]] * np.exp([[0.1, 0, 0, 0], [0.1, 0, 0, 0], [2.0, 0, 0, 0]])
+    table = PseudobulkTable(
+        genes,
+        ["a", "b", "c"],
+        np.array([0, 1, 2]),
+        np.array(["T", "T", "T"]),
+        mean,
+        np.array([1000, 1000, 10]),
+        control,
+        np.ones((3, 4), dtype=bool),
+    )
+    flat = Measured(table).get("T")
+    med = Measured(table, aggregate="median").get("T")
+    weighed = Measured(table, cell_weight=100.0).get("T")
+    assert np.isclose(flat[0], np.mean(table.lfc()[:, 0])), "the default is not the flat mean"
+    assert np.isclose(med[0], np.median(table.lfc()[:, 0])), "median did not take the middle"
+    assert flat[0] > weighed[0] > med[0], "the 10-cell outlier should weigh less, not nothing"
+    assert np.allclose(flat[1:], 0) and np.allclose(med[1:], 0) and np.allclose(weighed[1:], 0)
+    try:
+        Measured(table, aggregate="mode")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("an unknown aggregate must refuse")
+
+    table_path, esm_path = planted_files(tmp, genes=bundle.genes)
+    full = PseudobulkTable.load(table_path)
+    run = tmp / "runs" / "agg-axis"
+    data = PseudobulkDataModule(table_path, esm_path, fold=None, batch_size=32)
+    model = DeltaMLP(4, len(bundle.genes), hidden=16, rank=4, dropout=0.0)
+    fit(model, data, tmp / "runs", "agg-axis", max_steps=20)
+    kw = dict(measured=full, seed=SEED, match=True, rank_scale=4.0)
+    dense = Predictor(run, bundle.genes, **kw)
+    sparse = Predictor(run, bundle.genes, rank_top_k=5, **kw)
+    lfc = dense.response(full.target[0], 1.0)
+    kept = sparse.rank_lfc(lfc)
+    top5 = np.argsort(-np.abs(lfc))[:5]
+    assert np.count_nonzero(kept) == 5 and np.all(np.isin(np.flatnonzero(kept), top5))
+    assert np.array_equal(dense.rank_lfc(lfc), lfc), "no k must leave the rank path whole"
+    try:
+        Predictor(run, bundle.genes, measured=full, rank_top_k=5)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("rank_top_k without rank_scale must refuse")
+
+
 CHECKS = (
     check_resample_keeps_the_noise,
     check_matched_emission_removes_draw_noise_not_cell_noise,
@@ -1441,6 +1496,7 @@ CHECKS = (
     check_rgat_reads_responses_off_the_graph,
     check_rgat_predictor_enters_each_context,
     check_transfer_moves_cells_by_the_signature,
+    check_measured_aggregation_and_rank_sparsity,
 )
 
 

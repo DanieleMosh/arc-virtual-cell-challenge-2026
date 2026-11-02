@@ -56,6 +56,24 @@ def main() -> None:
         help="mlp, with --rank-scale: fraction of cells that hold the block's mean at --scale",
     )
     parser.add_argument(
+        "--aggregate",
+        choices=("mean", "median"),
+        default="mean",
+        help="mlp, with --measured: how the sources that measured a target are combined",
+    )
+    parser.add_argument(
+        "--cell-weight",
+        type=float,
+        default=None,
+        help="mlp, with --measured: weigh each source row by n / (n + CELL_WEIGHT) of its cells",
+    )
+    parser.add_argument(
+        "--rank-top-k",
+        type=int,
+        default=None,
+        help="mlp, with --rank-scale: move only the k largest |lfc| genes on the rank path",
+    )
+    parser.add_argument(
         "--fallback",
         choices=("model", "generic"),
         default="model",
@@ -97,6 +115,9 @@ def main() -> None:
             match=args.match,
             rank_scale=args.rank_scale,
             absorb=args.absorb,
+            aggregate=args.aggregate,
+            cell_weight=args.cell_weight,
+            rank_top_k=args.rank_top_k,
         )
     else:
         perturb = BASELINES[args.baseline]
