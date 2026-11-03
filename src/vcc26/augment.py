@@ -133,7 +133,7 @@ class PrototypeAugmented(Dataset):
         if i < self.n_real:
             return {k: v[i] for k, v in self.tensors.items()}
         a = int(self.anchors[self.rng.integers(len(self.anchors))])
-        b = self.partner(a)
+        b = self.partner(a) if self.max_lambda > 0 else a  # 0: a plain copy of the anchor
         lam = float(self.rng.uniform(0, self.max_lambda))
         out = {}
         for k, v in self.tensors.items():

@@ -65,6 +65,12 @@ def main() -> None:
         default=0.0,
         help="share of synthetic rows whose signature is zeroed, as an unmeasured target's is",
     )
+    parser.add_argument(
+        "--augment-max-lambda",
+        type=float,
+        default=0.5,
+        help="how far a synthetic row moves toward its partner; 0 makes plain copies",
+    )
     args = parser.parse_args()
 
     L.seed_everything(args.seed)
@@ -84,6 +90,7 @@ def main() -> None:
         augment_cluster=args.augment_cluster,
         augment_seed=args.seed,
         augment_blank_signature=args.augment_blank_signature,
+        augment_max_lambda=args.augment_max_lambda,
     )
     data.setup()
     model = DeltaMLP(
@@ -109,6 +116,7 @@ def main() -> None:
         "augment_cluster": args.augment_cluster,
         "augment_classes": data.n_classes,
         "augment_blank_signature": args.augment_blank_signature,
+        "augment_max_lambda": args.augment_max_lambda,
     }
     print(
         f"{args.name}: {len(data.train)} training rows ({data.n_classes} response classes), "

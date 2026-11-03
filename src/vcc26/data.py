@@ -112,11 +112,13 @@ class PseudobulkDataModule(L.LightningDataModule):
         augment_cluster: int = 25,
         augment_seed: int = 0,
         augment_blank_signature: float = 0.0,
+        augment_max_lambda: float = 0.5,
     ):
         super().__init__()
         if augment_blank_signature and not pert_signature:
             raise ValueError("augment_blank_signature needs pert_signature")
         self.augment_blank_signature = augment_blank_signature
+        self.augment_max_lambda = augment_max_lambda
         if augment and context_batches:
             raise ValueError("prototype augmentation makes non-gene targets; MLP only")
         self.augment, self.augment_cluster, self.augment_seed = (
@@ -236,6 +238,7 @@ class PseudobulkDataModule(L.LightningDataModule):
                 seed=self.augment_seed,
                 blank_from=self.n_esm if self.pert_signature else None,
                 p_blank=self.augment_blank_signature,
+                max_lambda=self.augment_max_lambda,
             )
         val = ~fit
         if self.val_contexts:

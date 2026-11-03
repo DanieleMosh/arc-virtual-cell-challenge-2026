@@ -677,6 +677,22 @@ def check_blank_signature_rows_look_unmeasured(bundle: Bundle, tmp: Path) -> Non
         else:
             assert not row[dm.n_esm :].any(), "a synthetic row kept its signature"
             assert row[: dm.n_esm].abs().sum() > 0, "the ESM-2 part was blanked too"
+    copies = PseudobulkDataModule(
+        table_path,
+        esm_path,
+        fold=1,
+        response_k=8,
+        pert_signature=True,
+        augment=1.0,
+        augment_cluster=8,
+        augment_blank_signature=1.0,
+        augment_max_lambda=0.0,
+    )
+    copies.setup()
+    real_y = copies.train.tensors["y"]
+    for i in range(copies.train.n_real, len(copies.train), 5):
+        row = copies.train[i]
+        assert (real_y == row["y"]).all(1).any(), "max_lambda=0 must copy a real row's label"
     try:
         PseudobulkDataModule(table_path, esm_path, augment=1.0, augment_blank_signature=0.5)
     except ValueError:
