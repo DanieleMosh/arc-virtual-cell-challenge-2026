@@ -654,6 +654,37 @@ def check_prototype_augmentation_stays_inside_classes(bundle: Bundle, tmp: Path)
     assert pearson > 0.8, f"val_pearson {pearson} with prototype augmentation"
 
 
+def check_blank_signature_rows_look_unmeasured(bundle: Bundle, tmp: Path) -> None:
+    """With p_blank=1 every synthetic row's signature is zero; real rows keep theirs."""
+    table_path, esm_path = planted_files(tmp)
+    dm = PseudobulkDataModule(
+        table_path,
+        esm_path,
+        fold=1,
+        response_k=8,
+        pert_signature=True,
+        augment=1.0,
+        augment_cluster=8,
+        augment_blank_signature=1.0,
+    )
+    dm.setup()
+    real = dm.train.tensors["pert_feat"]
+    assert real[:, dm.n_esm :].abs().sum() > 0, "the planted rows carry signatures"
+    for i in range(len(dm.train)):
+        row = dm.train[i]["pert_feat"]
+        if i < dm.train.n_real:
+            assert torch.equal(row, real[i]), "a real row was blanked"
+        else:
+            assert not row[dm.n_esm :].any(), "a synthetic row kept its signature"
+            assert row[: dm.n_esm].abs().sum() > 0, "the ESM-2 part was blanked too"
+    try:
+        PseudobulkDataModule(table_path, esm_path, augment=1.0, augment_blank_signature=0.5)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("blanking a signature the run does not have must fail")
+
+
 def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -> None:
     """A run directory becomes a `Perturb`: counts out, seeded, and silent when the model is."""
     table_path, esm_path = planted_files(tmp, genes=bundle.genes)
@@ -1486,6 +1517,7 @@ CHECKS = (
     check_perturbation_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
     check_prototype_augmentation_stays_inside_classes,
+    check_blank_signature_rows_look_unmeasured,
     check_mlp_predictor_moves_only_what_it_predicts,
     check_a_signature_survives_a_target_off_the_readout_axis,
     check_fallback_sends_an_unmeasured_target_to_the_generic,

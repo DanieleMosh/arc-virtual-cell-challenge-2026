@@ -59,6 +59,12 @@ def main() -> None:
     parser.add_argument(
         "--augment-cluster", type=int, default=25, help="rows per response class (k-means)"
     )
+    parser.add_argument(
+        "--augment-blank-signature",
+        type=float,
+        default=0.0,
+        help="share of synthetic rows whose signature is zeroed, as an unmeasured target's is",
+    )
     args = parser.parse_args()
 
     L.seed_everything(args.seed)
@@ -77,6 +83,7 @@ def main() -> None:
         augment=args.augment,
         augment_cluster=args.augment_cluster,
         augment_seed=args.seed,
+        augment_blank_signature=args.augment_blank_signature,
     )
     data.setup()
     model = DeltaMLP(
@@ -101,6 +108,7 @@ def main() -> None:
         "augment": args.augment,
         "augment_cluster": args.augment_cluster,
         "augment_classes": data.n_classes,
+        "augment_blank_signature": args.augment_blank_signature,
     }
     print(
         f"{args.name}: {len(data.train)} training rows ({data.n_classes} response classes), "

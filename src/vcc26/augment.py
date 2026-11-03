@@ -11,6 +11,10 @@ Only training rows go in, so no validation target reaches a synthetic row. Class
 contexts: a row's mask, offset and control expression belong to its context, so a synthetic row
 stays inside one. A synthetic target is not a gene on the axis, so its `pert_idx` is -1 and its
 mask drops both parents' own genes.
+
+A target no source measured reaches the model with an all-zero signature (what the final
+round's fallback serves), while most training rows carry one. `p_blank` zeroes the signature
+columns of that share of synthetic rows, so the model also learns that regime from them.
 """
 
 import numpy as np
@@ -86,6 +90,8 @@ class PrototypeAugmented(Dataset):
     the representative), else a random other member of the class. With `lam ~ U(0, max_lambda)`
     every float field is `(1 - lam) * anchor + lam * partner`; the mask is both parents' mask,
     and the row weight is scaled by `weight`, so synthetic rows count for less than measured ones.
+    With `p_blank`, that share of synthetic rows has its signature (`pert_feat[blank_from:]`)
+    zeroed.
     """
 
     def __init__(
@@ -98,6 +104,8 @@ class PrototypeAugmented(Dataset):
         max_lambda: float = 0.5,
         weight: float = 0.5,
         seed: int = 0,
+        blank_from: int | None = None,
+        p_blank: float = 0.0,
     ):
         self.tensors, self.labels, self.representatives = tensors, labels, representatives
         self.members = [np.flatnonzero(labels == j) for j in range(len(representatives))]
@@ -106,6 +114,9 @@ class PrototypeAugmented(Dataset):
         self.n_synthetic = round(ratio * self.n_real) if len(self.anchors) else 0
         self.p_representative, self.max_lambda, self.weight = p_representative, max_lambda, weight
         self.rng = np.random.default_rng(seed)
+        if p_blank and blank_from is None:
+            raise ValueError("p_blank needs the column where the signature starts")
+        self.blank_from, self.p_blank = blank_from, p_blank
 
     def __len__(self) -> int:
         return self.n_real + self.n_synthetic
@@ -135,4 +146,7 @@ class PrototypeAugmented(Dataset):
             else:
                 out[k] = (1 - lam) * v[a] + lam * v[b]
         out["w"] = out["w"] * self.weight
+        if self.p_blank and self.rng.random() < self.p_blank:
+            out["pert_feat"] = out["pert_feat"].clone()
+            out["pert_feat"][self.blank_from :] = 0
         return out

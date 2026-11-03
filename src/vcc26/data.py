@@ -111,8 +111,12 @@ class PseudobulkDataModule(L.LightningDataModule):
         augment: float = 0.0,
         augment_cluster: int = 25,
         augment_seed: int = 0,
+        augment_blank_signature: float = 0.0,
     ):
         super().__init__()
+        if augment_blank_signature and not pert_signature:
+            raise ValueError("augment_blank_signature needs pert_signature")
+        self.augment_blank_signature = augment_blank_signature
         if augment and context_batches:
             raise ValueError("prototype augmentation makes non-gene targets; MLP only")
         self.augment, self.augment_cluster, self.augment_seed = (
@@ -225,7 +229,13 @@ class PseudobulkDataModule(L.LightningDataModule):
             )
             self.n_classes = len(reps)
             self.train = PrototypeAugmented(
-                real, labels, reps, ratio=self.augment, seed=self.augment_seed
+                real,
+                labels,
+                reps,
+                ratio=self.augment,
+                seed=self.augment_seed,
+                blank_from=self.n_esm if self.pert_signature else None,
+                p_blank=self.augment_blank_signature,
             )
         val = ~fit
         if self.val_contexts:
