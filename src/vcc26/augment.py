@@ -106,6 +106,7 @@ class PrototypeAugmented(Dataset):
         seed: int = 0,
         blank_from: int | None = None,
         p_blank: float = 0.0,
+        per_context: dict[str, torch.Tensor] | None = None,
     ):
         self.tensors, self.labels, self.representatives = tensors, labels, representatives
         self.members = [np.flatnonzero(labels == j) for j in range(len(representatives))]
@@ -117,6 +118,7 @@ class PrototypeAugmented(Dataset):
         if p_blank and blank_from is None:
             raise ValueError("p_blank needs the column where the signature starts")
         self.blank_from, self.p_blank = blank_from, p_blank
+        self.per_context = per_context or {}  # [contexts, ...] fields looked up by `ctx`
 
     def __len__(self) -> int:
         return self.n_real + self.n_synthetic
@@ -130,8 +132,13 @@ class PrototypeAugmented(Dataset):
         return int(self.rng.choice(others))
 
     def __getitem__(self, i: int) -> dict[str, torch.Tensor]:
-        if i < self.n_real:
-            return {k: v[i] for k, v in self.tensors.items()}
+        row = self.real_row(i) if i < self.n_real else self.synthetic_row()
+        return row | {k: t[row["ctx"]] for k, t in self.per_context.items()}
+
+    def real_row(self, i: int) -> dict[str, torch.Tensor]:
+        return {k: v[i] for k, v in self.tensors.items()}
+
+    def synthetic_row(self) -> dict[str, torch.Tensor]:
         a = int(self.anchors[self.rng.integers(len(self.anchors))])
         b = self.partner(a) if self.max_lambda > 0 else a  # 0: a plain copy of the anchor
         lam = float(self.rng.uniform(0, self.max_lambda))

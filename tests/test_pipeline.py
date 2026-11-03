@@ -629,9 +629,11 @@ def check_prototype_augmentation_stays_inside_classes(bundle: Bundle, tmp: Path)
     plain.setup()
     dm = PseudobulkDataModule(table_path, esm_path, fold=1, augment=1.0, augment_cluster=8)
     dm.setup()
-    real = plain.train.tensors
+    real = {**plain.train.tensors, "offset": plain.context_offset[plain.train.tensors["ctx"]]}
     assert len(dm.train) == 2 * len(plain.train) and dm.n_classes >= 4, "synthetic row count"
-    assert all(torch.equal(dm.val.tensors[k], plain.val.tensors[k]) for k in real), "val changed"
+    assert all(torch.equal(dm.val.tensors[k], plain.val.tensors[k]) for k in plain.val.tensors), (
+        "val changed"
+    )
     labels = dm.train.labels
     for i in range(len(plain.train), len(dm.train), 7):
         row = dm.train[i]

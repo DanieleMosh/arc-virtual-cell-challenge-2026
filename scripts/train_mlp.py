@@ -99,6 +99,7 @@ def main() -> None:
         augment_seed=args.seed,
         augment_blank_signature=args.augment_blank_signature,
         augment_max_lambda=args.augment_max_lambda,
+        node_features=False,  # graph-model node tables; the MLP never reads them
     )
     data.setup()
     common = dict(

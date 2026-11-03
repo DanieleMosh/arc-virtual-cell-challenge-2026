@@ -139,7 +139,11 @@ def table_features(table, esm_names: list[str], esm: np.ndarray) -> tuple[np.nda
     rows = np.array([index.get(t, -1) for t in table.target])
     known = rows >= 0
     embedding = np.where(known[:, None], esm[np.maximum(rows, 0)], 0.0)
-    expression = target_expression(table.control[table.context], table.genes, list(table.target))
+    # Each row's own control value only: `table.control[table.context]` would be [rows, genes].
+    gene = {g: i for i, g in enumerate(table.genes)}
+    cols = np.array([gene.get(t, -1) for t in table.target])
+    values = table.control[table.context, np.maximum(cols, 0)]
+    expression = np.log1p(np.where(cols >= 0, values, 0.0)).astype(np.float32)
     return np.hstack([embedding, expression[:, None]]).astype(np.float32), known
 
 
