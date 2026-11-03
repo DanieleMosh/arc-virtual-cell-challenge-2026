@@ -50,6 +50,15 @@ def main() -> None:
         action="store_true",
         help="describe a target by its measured effect in the other contexts, not ESM-2 alone",
     )
+    parser.add_argument(
+        "--augment",
+        type=float,
+        default=0.0,
+        help="synthetic rows per real training row, interpolated within response classes",
+    )
+    parser.add_argument(
+        "--augment-cluster", type=int, default=25, help="rows per response class (k-means)"
+    )
     args = parser.parse_args()
 
     L.seed_everything(args.seed)
@@ -65,6 +74,9 @@ def main() -> None:
         pert_signature=args.pert_signature,
         response_k=args.response_k,
         val_contexts=tuple(args.val_contexts),
+        augment=args.augment,
+        augment_cluster=args.augment_cluster,
+        augment_seed=args.seed,
     )
     data.setup()
     model = DeltaMLP(
@@ -86,9 +98,13 @@ def main() -> None:
         "exclude": list(args.exclude),
         "dropped_targets": len(drop),
         "seed": args.seed,
+        "augment": args.augment,
+        "augment_cluster": args.augment_cluster,
+        "augment_classes": data.n_classes,
     }
     print(
-        f"{args.name}: {len(data.train)} training rows, {len(data.val)} validation rows, "
+        f"{args.name}: {len(data.train)} training rows ({data.n_classes} response classes), "
+        f"{len(data.val)} validation rows, "
         f"{len(data.genes)} genes, {data.n_features} ESM-2 components"
     )
     trainer = fit(model, data, args.output_dir, args.name, args.max_steps, settings=settings)

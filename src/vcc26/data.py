@@ -7,6 +7,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset
 
+from vcc26.augment import PrototypeAugmented, response_classes
 from vcc26.bundle import Bundle
 from vcc26.evaluate import context_generic, folds, generic
 from vcc26.features import (
@@ -90,6 +91,8 @@ class PseudobulkDataModule(L.LightningDataModule):
     context), so no row's label reaches its own target's node; `fold=None` trains on everything.
     `exclude` keeps contexts out and `drop_targets` a panel of targets, for an honest holdout;
     `val_contexts` narrows validation to named contexts without narrowing training.
+    `augment > 0` adds that many synthetic training rows per real one, interpolated within
+    response classes of each context (`vcc26.augment`); validation stays real rows only.
     """
 
     def __init__(
@@ -105,8 +108,19 @@ class PseudobulkDataModule(L.LightningDataModule):
         response_k: int = 64,
         pert_signature: bool = False,
         val_contexts: tuple[str, ...] = (),
+        augment: float = 0.0,
+        augment_cluster: int = 25,
+        augment_seed: int = 0,
     ):
         super().__init__()
+        if augment and context_batches:
+            raise ValueError("prototype augmentation makes non-gene targets; MLP only")
+        self.augment, self.augment_cluster, self.augment_seed = (
+            augment,
+            augment_cluster,
+            augment_seed,
+        )
+        self.n_classes = 0
         self.table_path, self.esm_path = Path(table), Path(esm)
         self.fold, self.n_folds, self.batch_size = fold, n_folds, batch_size
         self.context_batches, self.response_k = context_batches, response_k
@@ -200,6 +214,19 @@ class PseudobulkDataModule(L.LightningDataModule):
             for k, v in tensors.items()
         }
         self.train = Rows(**{k: v[fit] for k, v in tensors.items()})
+        if self.augment > 0:
+            real = self.train.tensors
+            labels, reps = response_classes(
+                real["y"].numpy(),
+                real["mask"].numpy(),
+                real["ctx"].numpy(),
+                cluster_size=self.augment_cluster,
+                seed=self.augment_seed,
+            )
+            self.n_classes = len(reps)
+            self.train = PrototypeAugmented(
+                real, labels, reps, ratio=self.augment, seed=self.augment_seed
+            )
         val = ~fit
         if self.val_contexts:
             # Validate where the round lives. Sources differ by orders of magnitude in how

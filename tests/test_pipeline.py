@@ -16,6 +16,7 @@ import scipy.sparse as sp
 import torch
 from scipy.stats import false_discovery_control, mannwhitneyu
 
+from vcc26.augment import response_classes
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL, transfer
 from vcc26.bundle import Bundle
 from vcc26.counts import MAX_ABS_LFC, rates, resample
@@ -597,6 +598,60 @@ def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
             reloaded(batch) + batch["offset"], batch["y"] + batch["offset"], batch["mask"]
         ).mean()
     assert score > 0.8, f"reloaded checkpoint scores {float(score)}"
+
+
+def check_prototype_augmentation_stays_inside_classes(bundle: Bundle, tmp: Path) -> None:
+    """Classes nest in contexts, representatives are members, synthetic rows interpolate a class."""
+    rng = np.random.default_rng(4)
+    centres = rng.normal(0, 3, size=(3, 30))
+    y = np.concatenate([centres[i % 3] + rng.normal(0, 0.1, 30) for i in range(36)])
+    y = y.reshape(36, 30).astype(np.float32)
+    ctx = np.repeat([0, 1], 18)
+    mask = np.ones_like(y, dtype=bool)
+    labels, reps = response_classes(y, mask, ctx, cluster_size=6, n_components=4)
+    assert len(reps) == 6, f"{len(reps)} classes, expected 3 per context"
+    for j, rep in enumerate(reps):
+        members = np.flatnonzero(labels == j)
+        assert rep in members and len(set(ctx[members])) == 1, "class spans contexts"
+        assert len({i % 3 for i in members}) == 1, "a class mixes planted groups"
+
+    table_path, esm_path = planted_files(tmp)
+    plain = PseudobulkDataModule(table_path, esm_path, fold=1)
+    plain.setup()
+    dm = PseudobulkDataModule(table_path, esm_path, fold=1, augment=1.0, augment_cluster=8)
+    dm.setup()
+    real = plain.train.tensors
+    assert len(dm.train) == 2 * len(plain.train) and dm.n_classes >= 4, "synthetic row count"
+    assert all(torch.equal(dm.val.tensors[k], plain.val.tensors[k]) for k in real), "val changed"
+    labels = dm.train.labels
+    for i in range(len(plain.train), len(dm.train), 7):
+        row = dm.train[i]
+        assert row["pert_idx"] == -1, "a synthetic target claims a gene"
+        found = False
+        for a in range(len(labels)):
+            for b in np.flatnonzero(labels == labels[a]):
+                d = real["y"][b] - real["y"][a]
+                if a == b or d.norm() == 0:
+                    continue
+                lam = float((row["y"] - real["y"][a]) @ d / (d @ d))
+                fits = all(
+                    torch.allclose(row[k], (1 - lam) * real[k][a] + lam * real[k][b], atol=1e-4)
+                    for k in ("y", "pert_feat", "target_expr", "offset")
+                )
+                if fits and -1e-4 <= lam <= 0.5 + 1e-4:
+                    assert row["ctx"] == real["ctx"][a], "synthetic row left its context"
+                    assert not (row["mask"] & ~(real["mask"][a] & real["mask"][b])).any(), "mask"
+                    found = True
+                    break
+            if found:
+                break
+        assert found, f"synthetic row {i} is not between two members of one class"
+
+    torch.manual_seed(SEED)
+    model = DeltaMLP(dm.n_features, len(dm.genes), hidden=64, rank=8, dropout=0.0, lr=3e-3)
+    trainer = fit(model, dm, tmp / "runs", "planted-aug", max_steps=300, settings={"seed": SEED})
+    pearson = float(trainer.callback_metrics["val_pearson"])
+    assert pearson > 0.8, f"val_pearson {pearson} with prototype augmentation"
 
 
 def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -> None:
@@ -1430,6 +1485,7 @@ CHECKS = (
     check_validation_can_be_restricted_to_contexts,
     check_perturbation_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
+    check_prototype_augmentation_stays_inside_classes,
     check_mlp_predictor_moves_only_what_it_predicts,
     check_a_signature_survives_a_target_off_the_readout_axis,
     check_fallback_sends_an_unmeasured_target_to_the_generic,
