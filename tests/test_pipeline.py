@@ -590,6 +590,15 @@ def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
     losses = metrics["train_loss"].dropna().to_numpy()
     assert losses[-1] < 0.2 * losses[0], f"training loss {losses[0]} -> {losses[-1]}"
 
+    deep = DeltaMLP(data.n_features, len(data.genes), hidden=16, rank=4, layers=3)
+    assert sum(isinstance(m, torch.nn.Linear) for m in deep.net) == 5, "layers=3: 3 hidden + head"
+    two = DeltaMLP(data.n_features, len(data.genes), hidden=16, rank=4)
+    assert [type(m) for m in two.net] == [
+        torch.nn.Linear, torch.nn.GELU, torch.nn.Dropout,
+        torch.nn.Linear, torch.nn.GELU, torch.nn.Dropout,
+        torch.nn.Linear, torch.nn.Linear,
+    ], "the default net must keep its module order, or old checkpoints stop loading"  # fmt: skip
+
     reloaded = DeltaMLP.load_from_checkpoint(run / "checkpoints" / "best.ckpt", map_location="cpu")
     reloaded.eval()
     batch = next(iter(data.val_dataloader()))

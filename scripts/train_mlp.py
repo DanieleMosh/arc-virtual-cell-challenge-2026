@@ -36,6 +36,7 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--hidden", type=int, default=512)
     parser.add_argument("--rank", type=int, default=64)
+    parser.add_argument("--layers", type=int, default=2, help="hidden blocks before the head")
     parser.add_argument("--dropout", type=float, default=0.2)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-2)
@@ -98,6 +99,7 @@ def main() -> None:
         len(data.genes),
         hidden=args.hidden,
         rank=args.rank,
+        layers=args.layers,
         dropout=args.dropout,
         lr=args.lr,
         weight_decay=args.weight_decay,
@@ -117,6 +119,9 @@ def main() -> None:
         "augment_classes": data.n_classes,
         "augment_blank_signature": args.augment_blank_signature,
         "augment_max_lambda": args.augment_max_lambda,
+        "hidden": args.hidden,
+        "rank": args.rank,
+        "layers": args.layers,
     }
     print(
         f"{args.name}: {len(data.train)} training rows ({data.n_classes} response classes), "
