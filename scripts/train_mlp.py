@@ -19,6 +19,7 @@ import pandas as pd
 
 from vcc26.data import PseudobulkDataModule
 from vcc26.model import DeltaMLP
+from vcc26.sequence import ARCHITECTURES
 from vcc26.training import fit
 
 
@@ -37,6 +38,12 @@ def main() -> None:
     parser.add_argument("--hidden", type=int, default=512)
     parser.add_argument("--rank", type=int, default=64)
     parser.add_argument("--layers", type=int, default=2, help="hidden blocks before the head")
+    parser.add_argument(
+        "--arch",
+        choices=["mlp", *ARCHITECTURES],
+        default="mlp",
+        help="the body before the shared low-rank head (vcc26.model / vcc26.sequence)",
+    )
     parser.add_argument("--dropout", type=float, default=0.2)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-2)
@@ -94,18 +101,19 @@ def main() -> None:
         augment_max_lambda=args.augment_max_lambda,
     )
     data.setup()
-    model = DeltaMLP(
-        data.n_features,
-        len(data.genes),
+    common = dict(
         hidden=args.hidden,
         rank=args.rank,
-        layers=args.layers,
         dropout=args.dropout,
         lr=args.lr,
         weight_decay=args.weight_decay,
     )
+    if args.arch == "mlp":
+        model = DeltaMLP(data.n_features, len(data.genes), layers=args.layers, **common)
+    else:
+        model = ARCHITECTURES[args.arch](data.n_features, len(data.genes), **common)
     settings = {
-        "model": "mlp",
+        "model": args.arch,
         "table": str(args.table),
         "pert_signature": args.pert_signature,
         "response_k": args.response_k,

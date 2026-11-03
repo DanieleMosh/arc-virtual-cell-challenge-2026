@@ -710,6 +710,33 @@ def check_blank_signature_rows_look_unmeasured(bundle: Bundle, tmp: Path) -> Non
         raise AssertionError("blanking a signature the run does not have must fail")
 
 
+def check_sequence_bodies_learn_and_reload(bundle: Bundle, tmp: Path) -> None:
+    """Conv, GRU and transformer bodies learn the planted residual and reload by run.toml name."""
+    from vcc26.predictor import model_class
+    from vcc26.sequence import ARCHITECTURES
+
+    table_path, esm_path = planted_files(tmp)
+    data = PseudobulkDataModule(table_path, esm_path, fold=1, batch_size=32)
+    data.setup()
+    for name, cls in ARCHITECTURES.items():
+        torch.manual_seed(SEED)
+        model = cls(data.n_features, len(data.genes), hidden=64, rank=8, dropout=0.0, lr=3e-3)
+        trainer = fit(model, data, tmp / "runs", f"planted-{name}", max_steps=300,
+                      settings={"model": name, "seed": SEED})  # fmt: skip
+        pearson = float(trainer.callback_metrics["val_pearson"])
+        assert pearson > 0.6, (
+            f"{name}: val_pearson {pearson} on unseen targets of a learnable table"
+        )
+        run = tmp / "runs" / f"planted-{name}"
+        assert model_class(run) is cls, f"run.toml does not route back to {cls.__name__}"
+        reloaded = cls.load_from_checkpoint(run / "checkpoints" / "final.ckpt", map_location="cpu")
+        reloaded.eval()
+        model.eval()
+        batch = next(iter(data.val_dataloader()))
+        with torch.no_grad():
+            assert torch.allclose(reloaded(batch), model.cpu()(batch), atol=1e-5), f"{name} reload"
+
+
 def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -> None:
     """A run directory becomes a `Perturb`: counts out, seeded, and silent when the model is."""
     table_path, esm_path = planted_files(tmp, genes=bundle.genes)
@@ -1543,6 +1570,7 @@ CHECKS = (
     check_mlp_learns_a_planted_residual,
     check_prototype_augmentation_stays_inside_classes,
     check_blank_signature_rows_look_unmeasured,
+    check_sequence_bodies_learn_and_reload,
     check_mlp_predictor_moves_only_what_it_predicts,
     check_a_signature_survives_a_target_off_the_readout_axis,
     check_fallback_sends_an_unmeasured_target_to_the_generic,
