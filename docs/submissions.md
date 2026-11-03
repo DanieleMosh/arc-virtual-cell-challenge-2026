@@ -39,7 +39,8 @@ judged, so nothing may be submitted after the row below.
 
 | date | entry | recipe | audit |
 |---|---|---|---|
-| 2026-10-25 | `weyHKXGgpFBVVztGTpDs` | **decoupled: cells ×5, mean ×1.5, absorb 0.1; eight-source Orion table; signature-run fallback (`dec-r5-m1.5`)** | 298/300 measured, 2 model (ANG, DPY30), off-axis mass 0.82%, clipped 0%; status published |
+| 2026-10-25 | `weyHKXGgpFBVVztGTpDs` | decoupled: cells ×5, mean ×1.5, absorb 0.1; eight-source Orion table; signature-run fallback (`dec-r5-m1.5`); superseded by the row below | 298/300 measured, 2 model (ANG, DPY30), off-axis mass 0.82%, clipped 0%; status published |
+| 2026-11-03 | `KjXuevZ95oHzmnpUs6Ap` | **`dec-r5-m1.5` with its fallback retrained with copies + blank-signature augmentation (`--augment 1.0 --augment-blank-signature 1.0 --augment-max-lambda 0`, base 2×512 MLP, #83); eight-source table rebuilt on this machine (`dec-r5-m1.5-copyblank`)** | 298/300 measured, 2 model (ANG, DPY30), off-axis mass 0.82%, clipped 0%; status published |
 
 An early `knockdown` upload (`WocEGz5j3ORI5JnYXpZm`) has no recorded score, and the 2026-09-30 ×4
 entry's per-metric scores were not logged.
