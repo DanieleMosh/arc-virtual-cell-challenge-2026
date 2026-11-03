@@ -199,6 +199,10 @@ class PseudobulkTable:
         """Natural-log fold change of every row against its context's controls."""
         return np.log((self.mean + eps) / (self.control[self.context] + eps))
 
+    def lfc_rows(self, rows: np.ndarray, eps: float = EPS) -> np.ndarray:
+        """`lfc()` of the given row indices only, without materialising the whole table."""
+        return np.log((self.mean[rows] + eps) / (self.control[self.context[rows]] + eps))
+
     def mask(self) -> np.ndarray:
         """[rows, genes] — whether the row's context measures the gene."""
         return self.measured[self.context]

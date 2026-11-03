@@ -204,7 +204,9 @@ class PseudobulkDataModule(L.LightningDataModule):
         pert_idx = np.array([index.get(t, -1) for t in table.target])
         mask = table.mask().copy()
         mask[np.flatnonzero(pert_idx >= 0), pert_idx[pert_idx >= 0]] = False
-        offset = self.generic[None, :] - context_generic(table)[table.context]
+        # Per context first, then per row: the same float32 values without a float64
+        # [rows, genes] intermediate (it does not fit for the full eight-source table).
+        offset = (self.generic[None, :] - context_generic(table)).astype(np.float32)[table.context]
         tensors = {
             "pert_feat": pert_feat,
             "target_expr": features[:, -1:],
@@ -219,7 +221,8 @@ class PseudobulkDataModule(L.LightningDataModule):
             k: torch.as_tensor(v, dtype=torch.float32 if v.dtype.kind == "f" else None)
             for k, v in tensors.items()
         }
-        self.train = Rows(**{k: v[fit] for k, v in tensors.items()})
+        # No copy when every row trains (`fold=None`): a boolean index would duplicate each tensor.
+        self.train = Rows(**{k: v if fit.all() else v[fit] for k, v in tensors.items()})
         if self.augment > 0:
             real = self.train.tensors
             labels, reps = response_classes(
