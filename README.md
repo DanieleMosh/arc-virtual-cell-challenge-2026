@@ -153,6 +153,26 @@ does on the leaderboard; `scripts/eval_deltas.py` prints the references a model 
 the same folds. Training uses CUDA when there is one (`accelerator="auto"`), needs no
 dataloader workers, and tracks to MLflow when `MLFLOW_TRACKING_URI` is set.
 
+**Training a fallback network for unmeasured targets.** A target no source measured reaches the
+network with an all-zero signature, which almost no training row has. `--augment 1.0
+--augment-blank-signature 1.0 --augment-max-lambda 0` (`src/vcc26/augment.py`) adds one
+half-weight copy of every training row with its signature zeroed, so the network learns that
+regime too. Without `--augment-max-lambda 0` the synthetic rows instead interpolate toward a
+response-class representative (k-means within each context). That variant scored the same, so
+the plain copies are the default recipe. Validation rows are never augmented. Judge any change
+here on a holdout whose targets were dropped from the table (`UNSEEN=1`), because otherwise the
+fallback never runs.
+
+```sh
+make train MODEL=mlp RUN_NAME=mlp--sig--k256--copyblank TRAIN_ARGS="--fold none --pert-signature \
+    --response-k 256 --dropout 0.5 --augment 1.0 --augment-blank-signature 1.0 --augment-max-lambda 0"
+```
+
+`--arch conv|gru|transformer` (`src/vcc26/sequence.py`) swaps the MLP body for a 1-D
+convolution, a bidirectional GRU or a small transformer, which read the input vector as a
+sequence and keep the same low-rank head. `--layers` sets the MLP's depth. None of these beat the
+two-layer MLP on the holdouts, because the input is a PCA score vector, not a sequence.
+
 Predicted fold changes become counts through `src/vcc26/counts.py`: the sampled control cells
 keep their own counts, decreases are binomially thinned, increases added as Poisson counts in
 proportion to cell depth, the library size is preserved, and the target's own gene is thinned

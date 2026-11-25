@@ -19,6 +19,7 @@ import pandas as pd
 
 from vcc26.data import PseudobulkDataModule
 from vcc26.model import DeltaMLP
+from vcc26.sequence import ARCHITECTURES
 from vcc26.training import fit
 
 
@@ -36,6 +37,13 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--hidden", type=int, default=512)
     parser.add_argument("--rank", type=int, default=64)
+    parser.add_argument("--layers", type=int, default=2, help="hidden blocks before the head")
+    parser.add_argument(
+        "--arch",
+        choices=["mlp", *ARCHITECTURES],
+        default="mlp",
+        help="the body before the shared low-rank head (vcc26.model / vcc26.sequence)",
+    )
     parser.add_argument("--dropout", type=float, default=0.2)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-2)
@@ -49,6 +57,27 @@ def main() -> None:
         "--pert-signature",
         action="store_true",
         help="describe a target by its measured effect in the other contexts, not ESM-2 alone",
+    )
+    parser.add_argument(
+        "--augment",
+        type=float,
+        default=0.0,
+        help="synthetic rows per real training row, interpolated within response classes",
+    )
+    parser.add_argument(
+        "--augment-cluster", type=int, default=25, help="rows per response class (k-means)"
+    )
+    parser.add_argument(
+        "--augment-blank-signature",
+        type=float,
+        default=0.0,
+        help="share of synthetic rows whose signature is zeroed, as an unmeasured target's is",
+    )
+    parser.add_argument(
+        "--augment-max-lambda",
+        type=float,
+        default=0.5,
+        help="how far a synthetic row moves toward its partner; 0 makes plain copies",
     )
     args = parser.parse_args()
 
@@ -65,19 +94,27 @@ def main() -> None:
         pert_signature=args.pert_signature,
         response_k=args.response_k,
         val_contexts=tuple(args.val_contexts),
+        augment=args.augment,
+        augment_cluster=args.augment_cluster,
+        augment_seed=args.seed,
+        augment_blank_signature=args.augment_blank_signature,
+        augment_max_lambda=args.augment_max_lambda,
+        node_features=False,  # graph-model node tables; the MLP never reads them
     )
     data.setup()
-    model = DeltaMLP(
-        data.n_features,
-        len(data.genes),
+    common = dict(
         hidden=args.hidden,
         rank=args.rank,
         dropout=args.dropout,
         lr=args.lr,
         weight_decay=args.weight_decay,
     )
+    if args.arch == "mlp":
+        model = DeltaMLP(data.n_features, len(data.genes), layers=args.layers, **common)
+    else:
+        model = ARCHITECTURES[args.arch](data.n_features, len(data.genes), **common)
     settings = {
-        "model": "mlp",
+        "model": args.arch,
         "table": str(args.table),
         "pert_signature": args.pert_signature,
         "response_k": args.response_k,
@@ -86,9 +123,18 @@ def main() -> None:
         "exclude": list(args.exclude),
         "dropped_targets": len(drop),
         "seed": args.seed,
+        "augment": args.augment,
+        "augment_cluster": args.augment_cluster,
+        "augment_classes": data.n_classes,
+        "augment_blank_signature": args.augment_blank_signature,
+        "augment_max_lambda": args.augment_max_lambda,
+        "hidden": args.hidden,
+        "rank": args.rank,
+        "layers": args.layers,
     }
     print(
-        f"{args.name}: {len(data.train)} training rows, {len(data.val)} validation rows, "
+        f"{args.name}: {len(data.train)} training rows ({data.n_classes} response classes), "
+        f"{len(data.val)} validation rows, "
         f"{len(data.genes)} genes, {data.n_features} ESM-2 components"
     )
     trainer = fit(model, data, args.output_dir, args.name, args.max_steps, settings=settings)

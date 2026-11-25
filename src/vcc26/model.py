@@ -59,7 +59,8 @@ class DeltaMLP(DeltaModel):
     """ESM-2 components + the target's expression -> MLP -> low-rank head over genes.
 
     The head is `hidden -> rank -> genes`: a few hundred training targets cannot support a
-    free map onto 18k genes, and responses are low-dimensional anyway.
+    free map onto 18k genes, and responses are low-dimensional anyway. `layers` is the number
+    of hidden blocks (Linear, GELU, Dropout) before the head.
     """
 
     def __init__(
@@ -71,16 +72,18 @@ class DeltaMLP(DeltaModel):
         dropout: float = 0.2,
         lr: float = 1e-3,
         weight_decay: float = 1e-2,
+        layers: int = 2,
     ):
         super().__init__(n_features, n_genes, lr, weight_decay)
         self.save_hyperparameters()
+        if layers < 1:
+            raise ValueError("DeltaMLP needs at least one hidden layer")
+        blocks = [nn.Linear(n_features + 1, hidden), nn.GELU(), nn.Dropout(dropout)]
+        for _ in range(layers - 1):
+            blocks += [nn.Linear(hidden, hidden), nn.GELU(), nn.Dropout(dropout)]
+        # Same module order as the original two-layer net, so its checkpoints still load.
         self.net = nn.Sequential(
-            nn.Linear(n_features + 1, hidden),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden, hidden),
-            nn.GELU(),
-            nn.Dropout(dropout),
+            *blocks,
             nn.Linear(hidden, rank, bias=False),
             nn.Linear(rank, n_genes),
         )

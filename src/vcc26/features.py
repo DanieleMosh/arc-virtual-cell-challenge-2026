@@ -37,6 +37,38 @@ def target_expression(control: np.ndarray, genes: list[str], targets: list[str])
     return np.log1p(np.where(cols >= 0, values, 0.0)).astype(np.float32)
 
 
+CHUNK_ROWS = 4096  # rows of fold changes held at once when averaging signatures
+
+
+def grouped_signature(table, rows: np.ndarray, keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(sorted unique keys, [keys, genes] mean fold change of each key's rows over measured genes).
+
+    Rows are sorted by key (stably) and summed group by group in blocks of whole groups, so the
+    full [rows, genes] fold-change matrix never exists at once; each group's sum runs over the
+    same rows in the same order as a single `np.add.reduceat` would, so the result is identical.
+    """
+    order = np.argsort(keys, kind="stable")
+    sorted_rows, sorted_keys = rows[order], keys[order]
+    uniq, starts = np.unique(sorted_keys, return_index=True)
+    ends = np.append(starts[1:], len(sorted_rows))
+    total = np.zeros((len(uniq), len(table.genes)), dtype=np.float32)
+    count = np.zeros((len(uniq), len(table.genes)), dtype=np.int64)
+    g = 0
+    while g < len(uniq):
+        h = g + 1  # extend the block by whole groups up to CHUNK_ROWS rows (at least one group)
+        while h < len(uniq) and ends[h] - starts[g] <= CHUNK_ROWS:
+            h += 1
+        block = sorted_rows[starts[g] : ends[h - 1]]
+        mask = table.measured[table.context[block]]
+        local = starts[g:h] - starts[g]
+        total[g:h] = np.add.reduceat(table.lfc_rows(block) * mask, local, axis=0)
+        count[g:h] = np.add.reduceat(mask.astype(np.int64), local, axis=0)
+        g = h
+    count = count.astype(float)
+    signature = np.where(count > 0, total / np.maximum(count, 1), 0.0).astype(np.float32)
+    return uniq, signature
+
+
 def target_signatures(table, keep: np.ndarray) -> tuple[list[str], np.ndarray]:
     """([target symbols with a row], [those, genes]) mean fold change of the rows `keep` selects.
 
@@ -53,13 +85,7 @@ def target_signatures(table, keep: np.ndarray) -> tuple[list[str], np.ndarray]:
     rows = np.flatnonzero(keep)
     if len(rows) == 0:
         return [], np.zeros((0, len(table.genes)), dtype=np.float32)
-    lfc, mask = table.lfc()[rows], table.mask()[rows]
-    symbols = np.asarray(table.target)[rows]
-    order = np.argsort(symbols, kind="stable")
-    uniq, starts = np.unique(symbols[order], return_index=True)
-    total = np.add.reduceat(lfc[order] * mask[order], starts, axis=0)
-    count = np.add.reduceat(mask[order].astype(float), starts, axis=0)
-    signature = np.where(count > 0, total / np.maximum(count, 1), 0.0).astype(np.float32)
+    uniq, signature = grouped_signature(table, rows, np.asarray(table.target)[rows])
     index = {g: i for i, g in enumerate(table.genes)}
     for i, t in enumerate(uniq):
         own = index.get(str(t), -1)
@@ -113,7 +139,11 @@ def table_features(table, esm_names: list[str], esm: np.ndarray) -> tuple[np.nda
     rows = np.array([index.get(t, -1) for t in table.target])
     known = rows >= 0
     embedding = np.where(known[:, None], esm[np.maximum(rows, 0)], 0.0)
-    expression = target_expression(table.control[table.context], table.genes, list(table.target))
+    # Each row's own control value only: `table.control[table.context]` would be [rows, genes].
+    gene = {g: i for i, g in enumerate(table.genes)}
+    cols = np.array([gene.get(t, -1) for t in table.target])
+    values = table.control[table.context, np.maximum(cols, 0)]
+    expression = np.log1p(np.where(cols >= 0, values, 0.0)).astype(np.float32)
     return np.hstack([embedding, expression[:, None]]).astype(np.float32), known
 
 
@@ -125,13 +155,8 @@ def response_signatures(table, keep: np.ndarray) -> tuple[np.ndarray, np.ndarray
     rows = np.flatnonzero(keep & np.isin(table.target, table.genes))
     if len(rows) == 0:
         return np.zeros(0, dtype=int), np.zeros((0, len(table.genes)), dtype=np.float32)
-    lfc, mask = table.lfc()[rows], table.mask()[rows]
     targets = np.array([index[t] for t in table.target[rows]])
-    order = np.argsort(targets, kind="stable")
-    uniq, starts = np.unique(targets[order], return_index=True)
-    total = np.add.reduceat(lfc[order] * mask[order], starts, axis=0)
-    count = np.add.reduceat(mask[order].astype(float), starts, axis=0)
-    signature = np.where(count > 0, total / np.maximum(count, 1), 0.0).astype(np.float32)
+    uniq, signature = grouped_signature(table, rows, targets)
     signature[np.arange(len(uniq)), uniq] = 0.0
     return uniq, signature
 

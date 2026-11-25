@@ -47,6 +47,10 @@ def model_class(run_dir: Path):
         return DeltaRGAT
     if name == "mlp":
         return DeltaMLP
+    if name in ("conv", "gru", "transformer"):
+        from vcc26.sequence import ARCHITECTURES
+
+        return ARCHITECTURES[name]
     raise ValueError(f"{run_dir}: unknown model {name!r}")
 
 

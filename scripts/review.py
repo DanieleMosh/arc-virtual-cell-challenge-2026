@@ -43,9 +43,11 @@ def plot(summary: pd.DataFrame, baseline: str, entry: dict | None, run: Path | N
     for i, name in enumerate(names):
         g = summary[summary.candidate == name].set_index("metric")
         y = [g.loc[m, "score"] for m in metrics] + [g.loc["overall", "score"]]
+        # A metric constant over targets has a zero-width interval; rounding can then put the
+        # score a hair outside it, and matplotlib rejects a negative error bar.
         err = [
-            [g.loc[m, "score"] - g.loc[m, "lo"] for m in metrics] + [0],
-            [g.loc[m, "hi"] - g.loc[m, "score"] for m in metrics] + [0],
+            [max(0.0, g.loc[m, "score"] - g.loc[m, "lo"]) for m in metrics] + [0],
+            [max(0.0, g.loc[m, "hi"] - g.loc[m, "score"]) for m in metrics] + [0],
         ]
         off = (i - (len(names) - 1) / 2) * 0.8 / max(len(names), 1)
         ax.errorbar([k + off for k in x], y, yerr=err, fmt="o", ms=4, capsize=2, label=name)

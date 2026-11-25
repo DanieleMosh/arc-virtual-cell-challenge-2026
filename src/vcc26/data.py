@@ -7,6 +7,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset
 
+from vcc26.augment import PrototypeAugmented, response_classes
 from vcc26.bundle import Bundle
 from vcc26.evaluate import context_generic, folds, generic
 from vcc26.features import (
@@ -61,16 +62,22 @@ CAP_CELLS = 500  # a row's weight saturates at this many cells behind its pseudo
 
 
 class Rows(Dataset):
-    """Row i of a set of equally long tensors, as a dict."""
+    """Row i of a set of equally long tensors, as a dict.
+
+    `per_context` fields are [contexts, ...] tables looked up by the row's `ctx`, for values
+    every row of a context shares (stored once rather than once per row).
+    """
 
     def __init__(self, **tensors: torch.Tensor):
         self.tensors = tensors
+        self.per_context: dict[str, torch.Tensor] = {}
 
     def __len__(self) -> int:
         return len(next(iter(self.tensors.values())))
 
     def __getitem__(self, i: int) -> dict[str, torch.Tensor]:
-        return {k: v[i] for k, v in self.tensors.items()}
+        row = {k: v[i] for k, v in self.tensors.items()}
+        return row | {k: t[row["ctx"]] for k, t in self.per_context.items()}
 
 
 class PseudobulkDataModule(L.LightningDataModule):
@@ -90,6 +97,8 @@ class PseudobulkDataModule(L.LightningDataModule):
     context), so no row's label reaches its own target's node; `fold=None` trains on everything.
     `exclude` keeps contexts out and `drop_targets` a panel of targets, for an honest holdout;
     `val_contexts` narrows validation to named contexts without narrowing training.
+    `augment > 0` adds that many synthetic training rows per real one, interpolated within
+    response classes of each context (`vcc26.augment`); validation stays real rows only.
     """
 
     def __init__(
@@ -105,8 +114,27 @@ class PseudobulkDataModule(L.LightningDataModule):
         response_k: int = 64,
         pert_signature: bool = False,
         val_contexts: tuple[str, ...] = (),
+        augment: float = 0.0,
+        augment_cluster: int = 25,
+        augment_seed: int = 0,
+        augment_blank_signature: float = 0.0,
+        augment_max_lambda: float = 0.5,
+        node_features: bool = True,
     ):
         super().__init__()
+        if augment_blank_signature and not pert_signature:
+            raise ValueError("augment_blank_signature needs pert_signature")
+        self.augment_blank_signature = augment_blank_signature
+        self.augment_max_lambda = augment_max_lambda
+        self.node_features = node_features  # graph-model node tables; an MLP never reads them
+        if augment and context_batches:
+            raise ValueError("prototype augmentation makes non-gene targets; MLP only")
+        self.augment, self.augment_cluster, self.augment_seed = (
+            augment,
+            augment_cluster,
+            augment_seed,
+        )
+        self.n_classes = 0
         self.table_path, self.esm_path = Path(table), Path(esm)
         self.fold, self.n_folds, self.batch_size = fold, n_folds, batch_size
         self.context_batches, self.response_k = context_batches, response_k
@@ -123,33 +151,36 @@ class PseudobulkDataModule(L.LightningDataModule):
         table = table.exclude(self.exclude).without(self.drop_targets)
         self.esm_names, self.esm = esm_features(self.esm_path)
         features, known = table_features(table, self.esm_names, self.esm)
-        table, features = table.rows(known), features[known]
+        if not known.all():
+            table, features = table.rows(known), features[known]
         fit = folds(table, self.n_folds) != self.fold
         self.genes, self.table = table.genes, table
-        self.generic = generic(table.rows(fit)).astype(np.float32)
+        self.generic = generic(table if fit.all() else table.rows(fit)).astype(np.float32)
         # `n_esm` is the width of the gene-side ESM table; `n_features` the width of a row's
         # perturbation features, which the signature widens without touching the graph's nodes.
         self.n_esm = features.shape[1] - 1
         self.n_features = self.n_esm
         # What a graph model reads per node: the gene's ESM-2 components (zeros and a flag when
         # it has none) and each context's control expression, log1p counts per 10k.
-        esm_index = {g: i for i, g in enumerate(self.esm_names)}
-        rows = np.array([esm_index.get(g, -1) for g in table.genes])
-        self.node_esm = np.zeros((len(table.genes), self.n_esm + 1), dtype=np.float32)
-        self.node_esm[rows >= 0, :-1] = self.esm[rows[rows >= 0]]
-        self.node_esm[:, -1] = rows >= 0
-        self.control_expr = np.log1p(table.control).astype(np.float32)
+        if self.node_features:
+            esm_index = {g: i for i, g in enumerate(self.esm_names)}
+            rows = np.array([esm_index.get(g, -1) for g in table.genes])
+            self.node_esm = np.zeros((len(table.genes), self.n_esm + 1), dtype=np.float32)
+            self.node_esm[rows >= 0, :-1] = self.esm[rows[rows >= 0]]
+            self.node_esm[:, -1] = rows >= 0
+            self.control_expr = np.log1p(table.control).astype(np.float32)
         # ... and what knocking the gene down did *in the other contexts*: one feature table
         # per context from the rows outside it (a row's own label never reaches its target's
         # node), plus one from every row for a context the table does not have.
         # The basis spans the same signatures the perturbation feature is keyed by, so a target
         # measured off the readout axis contributes to the components it is then projected onto.
         basis = response_basis(target_signatures(table, fit)[1], self.response_k)
-        self.node_response = np.stack(
-            [response_features(table, fit & (table.context != c), basis)
-             for c in range(len(table.contexts))]
-            + [response_features(table, fit, basis)]
-        )  # fmt: skip
+        if self.node_features:
+            self.node_response = np.stack(
+                [response_features(table, fit & (table.context != c), basis)
+                 for c in range(len(table.contexts))]
+                + [response_features(table, fit, basis)]
+            )  # fmt: skip
 
         # The target's own measured effect elsewhere, as a feature of the perturbation rather
         # than of a gene node. A row's sources are the *other contexts'* rows of the same target
@@ -182,9 +213,12 @@ class PseudobulkDataModule(L.LightningDataModule):
 
         index = {g: i for i, g in enumerate(table.genes)}
         pert_idx = np.array([index.get(t, -1) for t in table.target])
-        mask = table.mask().copy()
+        mask = table.mask()  # already a fresh array (fancy indexing)
         mask[np.flatnonzero(pert_idx >= 0), pert_idx[pert_idx >= 0]] = False
-        offset = self.generic[None, :] - context_generic(table)[table.context]
+        # Shared by every row of a context, so stored per context and looked up per row.
+        self.context_offset = torch.as_tensor(
+            (self.generic[None, :] - context_generic(table)).astype(np.float32)
+        )
         tensors = {
             "pert_feat": pert_feat,
             "target_expr": features[:, -1:],
@@ -193,13 +227,35 @@ class PseudobulkDataModule(L.LightningDataModule):
             "y": table.lfc() - self.generic[None, :],
             "mask": mask,
             "w": np.minimum(table.n_cells, CAP_CELLS) / CAP_CELLS,
-            "offset": offset,
         }
         tensors = {
             k: torch.as_tensor(v, dtype=torch.float32 if v.dtype.kind == "f" else None)
             for k, v in tensors.items()
         }
-        self.train = Rows(**{k: v[fit] for k, v in tensors.items()})
+        # No copy when every row trains (`fold=None`): a boolean index would duplicate each tensor.
+        self.train = Rows(**{k: v if fit.all() else v[fit] for k, v in tensors.items()})
+        self.train.per_context = {"offset": self.context_offset}
+        if self.augment > 0:
+            real = self.train.tensors
+            labels, reps = response_classes(
+                real["y"].numpy(),
+                real["mask"].numpy(),
+                real["ctx"].numpy(),
+                cluster_size=self.augment_cluster,
+                seed=self.augment_seed,
+            )
+            self.n_classes = len(reps)
+            self.train = PrototypeAugmented(
+                real,
+                labels,
+                reps,
+                ratio=self.augment,
+                seed=self.augment_seed,
+                blank_from=self.n_esm if self.pert_signature else None,
+                p_blank=self.augment_blank_signature,
+                max_lambda=self.augment_max_lambda,
+                per_context=self.train.per_context,
+            )
         val = ~fit
         if self.val_contexts:
             # Validate where the round lives. Sources differ by orders of magnitude in how
@@ -212,6 +268,7 @@ class PseudobulkDataModule(L.LightningDataModule):
             keep = np.isin(table.context, [table.contexts.index(c) for c in self.val_contexts])
             val = val & keep
         self.val = Rows(**{k: v[val] for k, v in tensors.items()})
+        self.val.per_context = {"offset": self.context_offset}
 
     def train_dataloader(self) -> DataLoader:
         if self.context_batches:

@@ -16,6 +16,7 @@ import scipy.sparse as sp
 import torch
 from scipy.stats import false_discovery_control, mannwhitneyu
 
+from vcc26.augment import response_classes
 from vcc26.baselines import BASELINES, KNOCKDOWN_RESIDUAL, transfer
 from vcc26.bundle import Bundle
 from vcc26.counts import MAX_ABS_LFC, rates, resample
@@ -589,6 +590,15 @@ def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
     losses = metrics["train_loss"].dropna().to_numpy()
     assert losses[-1] < 0.2 * losses[0], f"training loss {losses[0]} -> {losses[-1]}"
 
+    deep = DeltaMLP(data.n_features, len(data.genes), hidden=16, rank=4, layers=3)
+    assert sum(isinstance(m, torch.nn.Linear) for m in deep.net) == 5, "layers=3: 3 hidden + head"
+    two = DeltaMLP(data.n_features, len(data.genes), hidden=16, rank=4)
+    assert [type(m) for m in two.net] == [
+        torch.nn.Linear, torch.nn.GELU, torch.nn.Dropout,
+        torch.nn.Linear, torch.nn.GELU, torch.nn.Dropout,
+        torch.nn.Linear, torch.nn.Linear,
+    ], "the default net must keep its module order, or old checkpoints stop loading"  # fmt: skip
+
     reloaded = DeltaMLP.load_from_checkpoint(run / "checkpoints" / "best.ckpt", map_location="cpu")
     reloaded.eval()
     batch = next(iter(data.val_dataloader()))
@@ -597,6 +607,136 @@ def check_mlp_learns_a_planted_residual(bundle: Bundle, tmp: Path) -> None:
             reloaded(batch) + batch["offset"], batch["y"] + batch["offset"], batch["mask"]
         ).mean()
     assert score > 0.8, f"reloaded checkpoint scores {float(score)}"
+
+
+def check_prototype_augmentation_stays_inside_classes(bundle: Bundle, tmp: Path) -> None:
+    """Classes nest in contexts, representatives are members, synthetic rows interpolate a class."""
+    rng = np.random.default_rng(4)
+    centres = rng.normal(0, 3, size=(3, 30))
+    y = np.concatenate([centres[i % 3] + rng.normal(0, 0.1, 30) for i in range(36)])
+    y = y.reshape(36, 30).astype(np.float32)
+    ctx = np.repeat([0, 1], 18)
+    mask = np.ones_like(y, dtype=bool)
+    labels, reps = response_classes(y, mask, ctx, cluster_size=6, n_components=4)
+    assert len(reps) == 6, f"{len(reps)} classes, expected 3 per context"
+    for j, rep in enumerate(reps):
+        members = np.flatnonzero(labels == j)
+        assert rep in members and len(set(ctx[members])) == 1, "class spans contexts"
+        assert len({i % 3 for i in members}) == 1, "a class mixes planted groups"
+
+    table_path, esm_path = planted_files(tmp)
+    plain = PseudobulkDataModule(table_path, esm_path, fold=1)
+    plain.setup()
+    dm = PseudobulkDataModule(table_path, esm_path, fold=1, augment=1.0, augment_cluster=8)
+    dm.setup()
+    real = {**plain.train.tensors, "offset": plain.context_offset[plain.train.tensors["ctx"]]}
+    assert len(dm.train) == 2 * len(plain.train) and dm.n_classes >= 4, "synthetic row count"
+    assert all(torch.equal(dm.val.tensors[k], plain.val.tensors[k]) for k in plain.val.tensors), (
+        "val changed"
+    )
+    labels = dm.train.labels
+    for i in range(len(plain.train), len(dm.train), 7):
+        row = dm.train[i]
+        assert row["pert_idx"] == -1, "a synthetic target claims a gene"
+        found = False
+        for a in range(len(labels)):
+            for b in np.flatnonzero(labels == labels[a]):
+                d = real["y"][b] - real["y"][a]
+                if a == b or d.norm() == 0:
+                    continue
+                lam = float((row["y"] - real["y"][a]) @ d / (d @ d))
+                fits = all(
+                    torch.allclose(row[k], (1 - lam) * real[k][a] + lam * real[k][b], atol=1e-4)
+                    for k in ("y", "pert_feat", "target_expr", "offset")
+                )
+                if fits and -1e-4 <= lam <= 0.5 + 1e-4:
+                    assert row["ctx"] == real["ctx"][a], "synthetic row left its context"
+                    assert not (row["mask"] & ~(real["mask"][a] & real["mask"][b])).any(), "mask"
+                    found = True
+                    break
+            if found:
+                break
+        assert found, f"synthetic row {i} is not between two members of one class"
+
+    torch.manual_seed(SEED)
+    model = DeltaMLP(dm.n_features, len(dm.genes), hidden=64, rank=8, dropout=0.0, lr=3e-3)
+    trainer = fit(model, dm, tmp / "runs", "planted-aug", max_steps=300, settings={"seed": SEED})
+    pearson = float(trainer.callback_metrics["val_pearson"])
+    assert pearson > 0.8, f"val_pearson {pearson} with prototype augmentation"
+
+
+def check_blank_signature_rows_look_unmeasured(bundle: Bundle, tmp: Path) -> None:
+    """With p_blank=1 every synthetic row's signature is zero; real rows keep theirs."""
+    table_path, esm_path = planted_files(tmp)
+    dm = PseudobulkDataModule(
+        table_path,
+        esm_path,
+        fold=1,
+        response_k=8,
+        pert_signature=True,
+        augment=1.0,
+        augment_cluster=8,
+        augment_blank_signature=1.0,
+    )
+    dm.setup()
+    real = dm.train.tensors["pert_feat"]
+    assert real[:, dm.n_esm :].abs().sum() > 0, "the planted rows carry signatures"
+    for i in range(len(dm.train)):
+        row = dm.train[i]["pert_feat"]
+        if i < dm.train.n_real:
+            assert torch.equal(row, real[i]), "a real row was blanked"
+        else:
+            assert not row[dm.n_esm :].any(), "a synthetic row kept its signature"
+            assert row[: dm.n_esm].abs().sum() > 0, "the ESM-2 part was blanked too"
+    copies = PseudobulkDataModule(
+        table_path,
+        esm_path,
+        fold=1,
+        response_k=8,
+        pert_signature=True,
+        augment=1.0,
+        augment_cluster=8,
+        augment_blank_signature=1.0,
+        augment_max_lambda=0.0,
+    )
+    copies.setup()
+    real_y = copies.train.tensors["y"]
+    for i in range(copies.train.n_real, len(copies.train), 5):
+        row = copies.train[i]
+        assert (real_y == row["y"]).all(1).any(), "max_lambda=0 must copy a real row's label"
+    try:
+        PseudobulkDataModule(table_path, esm_path, augment=1.0, augment_blank_signature=0.5)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("blanking a signature the run does not have must fail")
+
+
+def check_sequence_bodies_learn_and_reload(bundle: Bundle, tmp: Path) -> None:
+    """Conv, GRU and transformer bodies learn the planted residual and reload by run.toml name."""
+    from vcc26.predictor import model_class
+    from vcc26.sequence import ARCHITECTURES
+
+    table_path, esm_path = planted_files(tmp)
+    data = PseudobulkDataModule(table_path, esm_path, fold=1, batch_size=32)
+    data.setup()
+    for name, cls in ARCHITECTURES.items():
+        torch.manual_seed(SEED)
+        model = cls(data.n_features, len(data.genes), hidden=64, rank=8, dropout=0.0, lr=3e-3)
+        trainer = fit(model, data, tmp / "runs", f"planted-{name}", max_steps=300,
+                      settings={"model": name, "seed": SEED})  # fmt: skip
+        pearson = float(trainer.callback_metrics["val_pearson"])
+        assert pearson > 0.6, (
+            f"{name}: val_pearson {pearson} on unseen targets of a learnable table"
+        )
+        run = tmp / "runs" / f"planted-{name}"
+        assert model_class(run) is cls, f"run.toml does not route back to {cls.__name__}"
+        reloaded = cls.load_from_checkpoint(run / "checkpoints" / "final.ckpt", map_location="cpu")
+        reloaded.eval()
+        model.eval()
+        batch = next(iter(data.val_dataloader()))
+        with torch.no_grad():
+            assert torch.allclose(reloaded(batch), model.cpu()(batch), atol=1e-5), f"{name} reload"
 
 
 def check_mlp_predictor_moves_only_what_it_predicts(bundle: Bundle, tmp: Path) -> None:
@@ -1430,6 +1570,9 @@ CHECKS = (
     check_validation_can_be_restricted_to_contexts,
     check_perturbation_features_never_see_the_row,
     check_mlp_learns_a_planted_residual,
+    check_prototype_augmentation_stays_inside_classes,
+    check_blank_signature_rows_look_unmeasured,
+    check_sequence_bodies_learn_and_reload,
     check_mlp_predictor_moves_only_what_it_predicts,
     check_a_signature_survives_a_target_off_the_readout_axis,
     check_fallback_sends_an_unmeasured_target_to_the_generic,
